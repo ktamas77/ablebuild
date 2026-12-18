@@ -25,12 +25,14 @@ Your set is only read. The result is a new file next to it.
 
 ## Install
 
-ablebuild is one file. It needs Python 3.9 or newer and nothing else:
+With [Homebrew](https://brew.sh):
+
+    brew install ktamas77/tap/ablebuild
+
+or take the one file. It needs Python 3.9 or newer and nothing else:
 
     curl -LO https://raw.githubusercontent.com/ktamas77/ablebuild/main/ablebuild.py
     python3 ablebuild.py --version
-
-Below, `ablebuild` stands for `python3 ablebuild.py`.
 
 ## Use
 
@@ -140,7 +142,7 @@ lints with `ruff check`, `ruff format --check` and `actionlint`.
 A release is made by a pull request that raises `__version__` and adds the entry to
 `CHANGELOG.md`. Once it is merged and the tests have passed on `main`, CI makes the tag and the
 [GitHub release](https://github.com/ktamas77/ablebuild/releases), with the changelog entry as its
-notes.
+notes. The Homebrew formula follows the release within the hour.
 
 Pull requests are welcome. The maintainer reviews and merges them by hand.
 
