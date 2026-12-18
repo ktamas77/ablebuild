@@ -1,0 +1,21 @@
+name: codemouse-review
+
+# Event relay for the automerge workflow. A review on a pull request (CodeMouse's approval)
+# starts this run; its completion starts the automerge workflow through `workflow_run`,
+# which always runs main's copy of the merge gate, so a pull request can never change the
+# rules it is judged by. This run has no permissions, no secrets and no checkout: a pull
+# request that edits this file can do nothing with it.
+on:
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  relay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "review submitted on PR $PR_NUMBER; automerge evaluates it on main"
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}

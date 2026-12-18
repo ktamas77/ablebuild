@@ -1,0 +1,78 @@
+# Auto-merge for the owner's own pull requests: "CodeMouse approved and all tests green =>
+# merge and delete the branch". Squash-merges an open, non-draft pull request into main when
+# ALL hold:
+#   - it was opened by the owner of this repository, from a branch of this repository
+#   - CodeMouse's latest review of its current head commit is APPROVED
+#   - the CI workflow succeeded on that head commit
+#   - every check run on that head commit finished success / neutral / skipped
+#   - it has no hold / do-not-merge label
+# Anyone else's pull request is never merged here: the owner reviews and merges it by hand.
+# No cron, no polling: this runs when CI or a review (through the codemouse-review relay)
+# completes. A pull request that is still pending is skipped; its last check or review
+# finishing runs this again. workflow_run and workflow_dispatch always run main's copy, so a
+# pull request cannot change its own gate. A merge by GITHUB_TOKEN fires no push workflows, so
+# CI is started on main here.
+# Kill switch: disable this workflow in the Actions tab.
+name: automerge
+
+on:
+  workflow_run:
+    workflows: ["CI", "codemouse-review"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  checks: read
+
+concurrency:
+  group: automerge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+    steps:
+      - name: merge gated pull requests
+        run: |
+          set -uo pipefail
+          merged=no
+          prs=$(gh pr list -R "$REPO" --state open --base main --limit 50 \
+            --json number,author,isCrossRepository,isDraft,labels \
+            --jq ".[] | select(.author.login==\"$OWNER\" and (.isCrossRepository|not) and (.isDraft|not)
+                  and (any(.labels[]; .name==\"hold\" or .name==\"do-not-merge\")|not)) | .number")
+          for PR in $prs; do
+            echo "::group::PR #$PR"
+            head=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+
+            latest=$(gh api --paginate "repos/$REPO/pulls/$PR/reviews" \
+              --jq "[.[]|select(.user.login==\"codemouseai[bot]\" and .commit_id==\"$head\" and .state!=\"COMMENTED\")]|last|.state // \"none\"")
+            if [ "$latest" != APPROVED ]; then echo "skip: CodeMouse on $head is $latest"; echo "::endgroup::"; continue; fi
+
+            ci=$(gh run list -R "$REPO" --workflow ci.yml --commit "$head" --event pull_request --limit 1 \
+              --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"')
+            if [ "$ci" != "completed success" ]; then echo "skip: CI on $head is ${ci:-missing}"; echo "::endgroup::"; continue; fi
+
+            bad=$(gh api --paginate "repos/$REPO/commits/$head/check-runs?per_page=100" \
+              --jq '.check_runs[] | "\(.status) \(.conclusion // "-") \(.name)"' \
+              | awk '$1!="completed" || ($2!="success" && $2!="neutral" && $2!="skipped")')
+            if [ -n "$bad" ]; then echo "skip: checks not green (a finishing check runs this again):"; echo "$bad"; echo "::endgroup::"; continue; fi
+            st=$(gh api "repos/$REPO/commits/$head/status" --jq .state)
+            if [ "$st" = failure ] || [ "$st" = error ]; then echo "skip: commit status $st"; echo "::endgroup::"; continue; fi
+
+            if gh pr merge "$PR" -R "$REPO" --squash --delete-branch --match-head-commit "$head"; then
+              echo "merged #$PR"
+              merged=yes
+            else
+              echo "::warning::merge of #$PR failed (moved head or conflict)"
+            fi
+            echo "::endgroup::"
+          done
+          if [ "$merged" = yes ]; then gh workflow run ci.yml -R "$REPO" --ref main; fi

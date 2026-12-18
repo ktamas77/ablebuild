@@ -1,0 +1,5 @@
+__pycache__/
+.DS_Store
+# logs and sets hold names, file paths and everything played: never commit one
+*.jsonl
+*.als

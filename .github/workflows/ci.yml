@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch: # the automerge workflow starts it on main: a merge by GITHUB_TOKEN fires no push run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # a run on main may be releasing
+
+# Branch protection on main requires these jobs by name: lint and each "test (<os>)".
+# Rename or add one, and the required checks in the repository settings must follow.
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: ruff
+        run: |
+          pipx install ruff==0.17.8
+          ruff check .
+          ruff format --check .
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.12 -color
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest] # Live runs on macOS and Windows
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.9" # the oldest that is promised: the python3 that macOS has
+      - run: python -m unittest discover -s tests -v
+
+  # A release follows the code. On main, when the version in ablebuild.py has no GitHub
+  # release yet, this makes the release "vX.Y.Z" with that version's entry in CHANGELOG.md as its
+  # notes, and the tag vX.Y.Z on this commit unless the tag exists already.
+  # So a release is made by merging a pull request that raises __version__ and adds the changelog
+  # entry (a test keeps the two in step). Any other pull request releases nothing.
+  # It is a job here and not a workflow of its own, because the automerge workflow starts CI on
+  # main with GITHUB_TOKEN, and such a run was seen to trigger no workflow_run.
+  release:
+    needs: [lint, test]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: release the version if it has no release yet
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^__version__ = "\(.*\)".*/\1/p' ablebuild.py)
+          if [ -z "$version" ]; then echo "::error::no __version__ in ablebuild.py"; exit 1; fi
+          if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is released already"; exit 0; fi
+          # the entry: from its heading to the next heading, or to the link list at the end
+          awk -v head="## [$version]" 'index($0, head) == 1 {on = 1; next} on && (/^## \[/ || /^\[[^]]+\]: /) {exit} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then echo "::error::CHANGELOG.md has no entry for $version"; exit 1; fi
+          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --notes-file "$RUNNER_TEMP/notes.md"
