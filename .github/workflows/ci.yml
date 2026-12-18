@@ -35,13 +35,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest] # Live runs on macOS and Windows
+        include:
+          - os: macos-latest
+            python: "3.9" # the oldest that is promised: the python3 that macOS has
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
-          python-version: "3.9" # the oldest that is promised: the python3 that macOS has
+          python-version: ${{ matrix.python || '3.x' }} # the newest, where no version is given
       - run: python -m unittest discover -s tests -v
 
   # A release follows the code. On main, when the version in ablebuild.py has no GitHub

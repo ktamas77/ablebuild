@@ -134,8 +134,8 @@ never changed, so nothing is lost.
 runs the tests. They need nothing but Python. `ablebuild.py` is the whole program. Changes are
 listed in [CHANGELOG.md](CHANGELOG.md).
 
-CI runs the tests on Linux, macOS and Windows with Python 3.9, and lints with `ruff check`,
-`ruff format --check` and `actionlint`.
+CI runs the tests on macOS with Python 3.9 and on Linux and Windows with the newest Python, and
+lints with `ruff check`, `ruff format --check` and `actionlint`.
 
 A release is made by a pull request that raises `__version__` and adds the entry to
 `CHANGELOG.md`. Once it is merged and the tests have passed on `main`, CI makes the tag and the
