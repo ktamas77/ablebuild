@@ -34,6 +34,8 @@ or take the one file. It needs Python 3.9 or newer and nothing else:
     curl -LO https://raw.githubusercontent.com/ktamas77/ablebuild/main/ablebuild.py
     python3 ablebuild.py --version
 
+With the one file, run `python3 ablebuild.py` wherever this README says `ablebuild`.
+
 ## Use
 
 1. Perform with [abledump](https://github.com/ktamas77/abledump) running.
