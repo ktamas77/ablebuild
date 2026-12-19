@@ -151,10 +151,13 @@ def track_xml(number, name, clips, devices=False, arrangement=""):
         for slot, clip in enumerate(clips)
     )
     return (
-        '<MidiTrack Id="{number}"><Name><EffectiveName Value="{name}" /></Name>'
-        '<SavedPlayingSlot Value="0" /><SavedPlayingOffset Value="2" />'
-        "<AutomationEnvelopes><Envelopes /></AutomationEnvelopes><DeviceChain><Mixer>{volume}{pan}{speaker}</Mixer>"
-        "<MainSequencer><ClipSlotList>{slots}</ClipSlotList><ClipTimeable><ArrangerAutomation>"
+        '<MidiTrack Id="{number}"><Name><EffectiveName Value="{name}" /><UserName Value="" /></Name>'
+        '<TrackGroupId Value="7" /><SavedPlayingSlot Value="0" /><SavedPlayingOffset Value="2" />'
+        "<AutomationEnvelopes><Envelopes /></AutomationEnvelopes><DeviceChain>"
+        '<MidiOutputRouting><Target Value="MidiOut/None" /><UpperDisplayString Value="None" />'
+        '<LowerDisplayString Value="" /></MidiOutputRouting><Mixer>{volume}{pan}{speaker}</Mixer>'
+        '<MainSequencer><Recorder><IsArmed Value="true" /></Recorder><MonitoringEnum Value="0" />'
+        "<ClipSlotList>{slots}</ClipSlotList><ClipTimeable><ArrangerAutomation>"
         "<Events>{arrangement}</Events></ArrangerAutomation></ClipTimeable></MainSequencer>"
         "<DeviceChain><Devices>{devices}</Devices></DeviceChain></DeviceChain></MidiTrack>"
     ).format(
@@ -174,6 +177,7 @@ def write_set(path, tracks, head='<?xml version="1.0" encoding="UTF-8"?>\n'):
         "<MainTrack><AutomationEnvelopes><Envelopes /></AutomationEnvelopes><DeviceChain><Mixer>"
         '<Tempo><Manual Value="120" /><AutomationTarget Id="8" /></Tempo></Mixer></DeviceChain></MainTrack>'
         '<Transport><CurrentTime Value="48.5" /></Transport>'  # where the song stood when the set was saved
+        '<NextPointeeId Value="5000" />'
     )
     xml = (
         '%s<Ableton MajorVersion="5" Creator="Ableton Live 12.4.17"><LiveSet><Tracks>%s</Tracks>%s</LiveSet></Ableton>'
@@ -238,6 +242,34 @@ class HelpersTest(unittest.TestCase):
         replay = log.replay()
         self.assertEqual(list(replay.moves), [("t0", "0/0/0", "Synth", "P1")])
         self.assertEqual(replay.first["t0", "0/0/0", "Synth", "P1"], 0.5)
+
+    def test_played_notes_are_in_clips_that_begin_and_end_on_bar_lines(self):
+        notes = [[60, 0.5, 1.0, 100, False], [62, 3.75, 0.5, 100, False], [64, 9.0, 1.0, 100, False]]
+        late = [65, 20.0, 5.0, 100, False]
+        self.assertEqual(ablebuild.phrases([late] + notes, 4), [[0, 12, notes], [20, 28, [late]]])
+        self.assertEqual(ablebuild.phrases([], 4), [])
+
+    def test_the_instrument_of_a_track_is_the_device_that_live_calls_one(self):
+        arp = {"device": "0", "class": "MidiArpeggiator", "type": "midi_effect"}
+        inner = {"device": "1/0/0", "class": "Operator", "type": "instrument"}
+        outer = {
+            "device": "1",
+            "class": "InstrumentGroupDevice",
+            "type": "instrument",
+            "chains": [{"devices": [inner]}],
+        }
+        echo = {"device": "2", "class": "Echo", "type": "audio_effect"}
+        flat = {"mixer": {"params": []}, "0": arp, "1": outer, "1/0/0": inner, "2": echo}
+        self.assertEqual(ablebuild.instrument(flat), "1")
+        self.assertIsNone(ablebuild.instrument({"mixer": {"params": []}, "0": arp, "1": echo}))
+
+    def test_before_abledump_08_only_a_drum_rack_tells_that_it_is_the_instrument(self):
+        untyped = {
+            "0": {"device": "0", "class": "MidiArpeggiator"},
+            "1": {"device": "1", "class": "InstrumentGroupDevice"},
+        }
+        self.assertIsNone(ablebuild.instrument(untyped))
+        self.assertEqual(ablebuild.instrument({**untyped, "1/0/0": kit(path="1/0/0")}), "1")
 
 
 class ReplayTest(unittest.TestCase):
@@ -445,6 +477,12 @@ class PlayedTest(unittest.TestCase):
         self.assertEqual(replay.played, {"t0": [[60, 4, 0.5, 80, False]]})
         self.assertEqual(replay.skipped, {"pitch": 1})
 
+    def test_the_notes_of_a_port_that_was_not_named_are_counted(self):
+        log = press(played_log(), 4, 60, channel=0, port="Some Keyboard")
+        press(log, 5, 36, port="Ableton Push 3 User Port")  # another port of the Push says the same again
+        self.assertEqual(log.replay().unread, {"Some Keyboard": 1, "Ableton Push 3 User Port": 0})
+        self.assertEqual(ablebuild.Replay(log.events, ports=["keyboard"]).unread, {"Ableton Push 3 User Port": 0})
+
 
 class ClipTest(unittest.TestCase):
     def clip(self):
@@ -626,6 +664,159 @@ class BuildTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "No such file"):
             run(self.log + ".none", self.set)
         self.assertFalse(os.path.exists(self.out))
+
+
+class PlayedBuildTest(unittest.TestCase):
+    """What was played and not recorded: on new tracks, after the others."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.set = os.path.join(folder.name, "my set.als")
+        self.log = os.path.join(folder.name, "log.jsonl")
+        self.out = os.path.join(folder.name, "out.als")
+        self.tracks = [
+            track_xml(0, "Drums", [clip_xml("A", [(52, 0, 1)], envelopes=(100,)), None], True, "<Old />"),
+            track_xml(1, "Keys", [clip_xml("B", [(48, 0, 4)]), None]),
+        ]
+        self.devices = [kit()]
+
+    def performance(self):
+        drums = track("t0", "Drums", {0: info("A")}, self.devices)
+        log = Log(version="0.7.0", path=self.set).snapshot([drums, track("t1", "Keys", {0: info("B")})])
+        log.add("select", 0, track="t0").launch("t0", 0, 16)
+        press(log, 20, 36, velocity=72)
+        press(log, 21, 39)
+        return press(log, 30, 44, length=1.5)
+
+    def build(self, *options, log=None):
+        write_set(self.set, self.tracks)
+        (log or self.performance()).add("end", 48).write(self.log)
+        report = run(self.log, "-f", "-o", self.out, *options)
+        with gzip.open(self.out) as f:
+            return report, ET.parse(f).getroot()
+
+    def test_what_was_played_is_on_a_new_track_that_plays_the_instrument_and_is_switched_off(self):
+        report, root = self.build()
+        self.assertIn("played: 3 notes that no clip recorded, on 1 new track after the others, switched off", report)
+        drums, keys, new = root.find("LiveSet/Tracks")
+        self.assertEqual([t.get("Id") for t in (drums, keys, new)], ["0", "1", "2"])
+        self.assertEqual(new.find("Name/UserName").get("Value"), "Drums played")
+        self.assertEqual(new.find("DeviceChain/MidiOutputRouting/Target").get("Value"), "MidiOut/Track.0/DeviceIn.0.0")
+        self.assertEqual(new.find("DeviceChain/MidiOutputRouting/UpperDisplayString").get("Value"), "Drums")
+        self.assertEqual(new.find("DeviceChain/Mixer/Speaker/Manual").get("Value"), "false")
+        self.assertEqual(len(new.find("DeviceChain/DeviceChain/Devices")), 0)
+        self.assertEqual(ablebuild.LiveSet.session(new), {})
+        self.assertEqual(len(new.find("AutomationEnvelopes/Envelopes")), 0)
+        found = {path: new.find(path).get("Value") for path in ("TrackGroupId", "SavedPlayingSlot")}
+        self.assertEqual(found, {"TrackGroupId": "-1", "SavedPlayingSlot": "-1"})
+        sequencer = new.find("DeviceChain/MainSequencer")
+        self.assertEqual(sequencer.find("Recorder/IsArmed").get("Value"), "false")
+        self.assertEqual(sequencer.find("MonitoringEnum").get("Value"), "1")
+        first, second = ablebuild.LiveSet.arrangement(new)
+        self.assertEqual(
+            [(c.get("Time"), c.find("CurrentEnd").get("Value")) for c in (first, second)], [("4", "8"), ("12", "16")]
+        )
+        self.assertEqual(first.find("Name").get("Value"), "played")
+        self.assertEqual(first.find("Loop/LoopOn").get("Value"), "false")
+        notes = [
+            (key.find("MidiKey").get("Value"), n.get("Time"), n.get("Duration"), n.get("Velocity"))
+            for clip in (first, second)
+            for key in clip.find("Notes/KeyTracks")
+            for n in key.find("Notes")
+        ]
+        self.assertEqual(notes, [("52", "0", "0.5", "72"), ("55", "1", "0.5", "100"), ("56", "2", "1.5", "100")])
+        self.assertEqual(len(first.find("Envelopes/Envelopes")), 0)
+
+    def test_what_can_be_automated_on_the_new_track_has_numbers_of_its_own(self):
+        _, root = self.build()
+        targets = [e.get("Id") for e in root.iter("AutomationTarget")]
+        self.assertEqual(len(targets), len(set(targets)))
+        new = root.find("LiveSet/Tracks")[2]
+        self.assertEqual([e.get("Id") for e in new.iter("AutomationTarget")], ["5000", "5001", "5002"])
+        self.assertEqual(root.find("LiveSet/NextPointeeId").get("Value"), "5003")
+
+    def test_the_other_tracks_are_as_they_are_without_what_was_played(self):
+        _, with_played = self.build()
+        report, without = self.build("--no-played")
+        self.assertNotIn("played", report)
+        self.assertEqual(len(without.find("LiveSet/Tracks")), 2)
+        self.assertEqual(
+            [ET.tostring(t) for t in with_played.find("LiveSet/Tracks")][:2],
+            [ET.tostring(t) for t in without.find("LiveSet/Tracks")],
+        )
+        self.assertEqual(without.find("LiveSet/NextPointeeId").get("Value"), "5000")
+
+    def test_a_log_in_which_nothing_was_played_adds_no_track_and_says_nothing_of_it(self):
+        log = Log(version="0.7.0", path=self.set).snapshot(
+            [track("t0", "Drums", {0: info("A")}, self.devices), track("t1", "Keys", {0: info("B")})]
+        )
+        report, root = self.build(log=log.launch("t0", 0, 16))
+        self.assertNotIn("played", report)
+        self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
+
+    def test_the_arrangement_begins_with_what_was_played_before_the_first_clip(self):
+        _, root = self.build(log=press(self.performance(), 9, 36))
+        drums, _, new = root.find("LiveSet/Tracks")
+        self.assertEqual(
+            ablebuild.LiveSet.arrangement(drums)[0].get("Time"), "8"
+        )  # the bar of beat 9 is where it begins
+        self.assertEqual(ablebuild.LiveSet.arrangement(new)[0].get("Time"), "0")
+
+    def test_two_tracks_that_were_played_get_a_track_each(self):
+        self.tracks[1] = track_xml(1, "Keys", [clip_xml("B", [(48, 0, 4)]), None], True)
+        synth = {"device": "0", "name": "Synth", "class": "InstrumentGroupDevice", "type": "instrument"}
+        log = Log(version="0.8.0", path=self.set).snapshot(
+            [track("t0", "Drums", {0: info("A")}, self.devices), track("t1", "Keys", {0: info("B")}, [synth])]
+        )
+        log.events[-1]["selected"] = {"track": "t1"}
+        press(log, 4, 60, channel=0, port="Some Keyboard")
+        log.add("select", 6, track="t0")
+        press(log, 8, 36)
+        report, root = self.build("--ports", "keyboard", log=log)
+        self.assertIn("played: 2 notes that no clip recorded, on 2 new tracks", report)
+        names = [t.find("Name/UserName").get("Value") for t in root.find("LiveSet/Tracks")]
+        self.assertEqual(names, ["", "", "Drums played", "Keys played"])
+        targets = [t.find("DeviceChain/MidiOutputRouting/Target").get("Value") for t in root.find("LiveSet/Tracks")]
+        self.assertEqual(targets[2:], ["MidiOut/Track.0/DeviceIn.0.0", "MidiOut/Track.1/DeviceIn.0.0"])
+        self.assertEqual(len({t.get("Id") for t in root.find("LiveSet/Tracks")}), 4)
+        report, root = self.build(log=log)
+        self.assertIn('note: 1 note of "Some Keyboard" not read. --ports names a keyboard to read', report)
+        self.assertEqual(len(root.find("LiveSet/Tracks")), 3)
+
+    def test_what_cannot_be_placed_is_counted_with_the_reason(self):
+        self.devices = [{"device": "0", "class": "MidiArpeggiator"}, kit(path="1")]
+        log = self.performance()
+        press(log, 31, 40)  # no pad of the sixteen
+        log.add("song", 32, prop="is_playing", value=False)
+        report, root = self.build(log=press(log, 32, 36))
+        self.assertIn(
+            "note: 3 played notes left out: the set does not have their instrument where the log has it", report
+        )
+        self.assertIn("note: 1 played note left out: only the pads of a Drum Rack have their pitch in the log", report)
+        self.assertIn("note: 1 played note left out: the song stood, so the log has no beat for them", report)
+        self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
+
+    def test_an_instrument_behind_another_device_is_not_played_yet(self):
+        self.devices = [{"device": "0", "class": "MidiArpeggiator"}, kit(path="1")]
+        self.tracks[0] = self.tracks[0].replace("<Devices>", '<Devices><MidiArpeggiator Id="1" />')
+        report, root = self.build()
+        self.assertIn("note: 3 played notes left out: their instrument is not the first device of its track", report)
+        self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
+
+    def test_a_track_without_a_drum_rack_has_no_pitches_for_its_pads(self):
+        self.devices = [{"device": "0", "class": "Operator", "type": "instrument"}]
+        report, _ = self.build()
+        self.assertIn("note: 3 played notes left out: only the pads of a Drum Rack have their pitch in the log", report)
+
+    def test_a_set_without_a_midi_clip_has_nothing_to_make_a_clip_from(self):
+        self.tracks = [track_xml(0, "Drums", [None, None], True), track_xml(1, "Keys", [None, None])]
+        log = Log(version="0.7.0", path=self.set).snapshot(
+            [track("t0", "Drums", devices=self.devices), track("t1", "Keys")]
+        )
+        report, root = self.build(log=press(log.add("select", 0, track="t0"), 4, 36))
+        self.assertIn("note: 1 played note left out: the set has no MIDI clip to make theirs from", report)
+        self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
 
 
 class ReleaseTest(unittest.TestCase):
