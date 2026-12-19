@@ -173,6 +173,7 @@ def write_set(path, tracks, head='<?xml version="1.0" encoding="UTF-8"?>\n'):
     main = (
         "<MainTrack><AutomationEnvelopes><Envelopes /></AutomationEnvelopes><DeviceChain><Mixer>"
         '<Tempo><Manual Value="120" /><AutomationTarget Id="8" /></Tempo></Mixer></DeviceChain></MainTrack>'
+        '<Transport><CurrentTime Value="48.5" /></Transport>'  # where the song stood when the set was saved
     )
     xml = (
         '%s<Ableton MajorVersion="5" Creator="Ableton Live 12.4.17"><LiveSet><Tracks>%s</Tracks>%s</LiveSet></Ableton>'
@@ -431,14 +432,16 @@ class BuildTest(unittest.TestCase):
         self.assertTrue(report.rstrip().endswith("wrote " + self.out))
 
     def test_a_clip_is_placed_where_it_played_with_what_the_set_knows_of_it(self):
-        bass = self.build()[1].find("LiveSet/Tracks")[0]
+        root = self.build()[1]
+        bass = root.find("LiveSet/Tracks")[0]
         (clip,) = bass.find("DeviceChain/MainSequencer/ClipTimeable/ArrangerAutomation/Events")  # <Old /> is gone
         self.assertEqual((clip.get("Time"), clip.find("CurrentEnd").get("Value")), ("0", "32"))
         self.assertEqual({note.get("OffVelocity") for note in clip.iter("MidiNoteEvent")}, {"33"})
         self.assertEqual(len(clip.find("Notes/PerNoteEventStore/EventLists")), 2)
         targets = [e.find("EnvelopeTarget/PointeeId").get("Value") for e in clip.find("Envelopes/Envelopes")]
         self.assertEqual(targets, ["16200"])  # the MIDI controller stays, the track's volume does not
-        self.assertEqual(bass.find("SavedPlayingSlot").get("Value"), "-2")  # or the Session clip would play on
+        self.assertEqual(bass.find("SavedPlayingSlot").get("Value"), "-1")  # the track plays its Arrangement
+        self.assertEqual(root.find("LiveSet/Transport/CurrentTime").get("Value"), "0")
         self.assertEqual(
             len(bass.findall("DeviceChain/MainSequencer/ClipSlotList/ClipSlot/ClipSlot/Value/MidiClip")), 1
         )

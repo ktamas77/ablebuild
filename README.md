@@ -117,10 +117,12 @@ ablebuild was made with one real performance: 96 minutes, 15 tracks, 14,928 even
   value in the saved set. That is the check on the fader law and on where macros and plug-in
   parameters are stored.
 - What it writes was compared with 87,197 Arrangement clips in 399 sets that Live 12 wrote.
+- Live 12.4.17 opened the rebuilt set of that performance without an error and played it from
+  the Arrangement, with the automation moving the controls.
 - The tests run it on small logs and sets that they make themselves.
 
-Not checked by a machine: that Live opens every rebuilt set, and that it sounds as the
-performance did. If Live refuses a rebuilt set or a part is in the wrong place, please
+Not checked by a machine: that a rebuilt set sounds as the performance did. If Live refuses a
+rebuilt set or a part is in the wrong place, please
 [open an issue](https://github.com/ktamas77/ablebuild/issues) with what Live says. Your set is
 never changed, so nothing is lost.
 
