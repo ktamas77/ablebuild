@@ -819,6 +819,24 @@ class PlayedBuildTest(unittest.TestCase):
         self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
 
 
+class SampleTest(unittest.TestCase):
+    """What abledump writes, for every version that changed it: a session with a Push 3, with every
+    name made up and its clock moved. ablesim runs its tests on the same file."""
+
+    def test_a_log_of_abledump_07_is_read(self):
+        # Four pads are recorded into a clip. The clip is launched from a pad and from a scene
+        # button, and pads of two Drum Racks are played over it.
+        sample = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
+        replay = ablebuild.Replay(ablebuild.read_log(os.path.join(sample, "abledump-0.7.jsonl")))
+        self.assertEqual(replay.tracks, ["t0", "t1", "t3", "t2", "r0", "master"])
+        self.assertEqual([(tid, round(end - start)) for tid, _, start, end in replay.segments][0][0], "t0")
+        self.assertEqual(len(replay.segments), 4)
+        self.assertEqual({tid: len(notes) for tid, notes in replay.played.items()}, {"t0": 12, "t1": 17})
+        self.assertLessEqual({note[0] for note in replay.played["t1"]}, set(replay.pitches("t1")))
+        self.assertEqual(replay.skipped, {"pitch": 1})  # a pad of a track without a Drum Rack
+        self.assertEqual(replay.unread, {})
+
+
 class ReleaseTest(unittest.TestCase):
     def test_the_changelog_begins_with_the_version(self):
         with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as f:
