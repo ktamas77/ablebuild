@@ -18,7 +18,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 
-__version__ = "0.1.0"  # also in CHANGELOG.md
+__version__ = "0.1.1"  # also in CHANGELOG.md
 
 FOREVER = 63072000  # Live's "no end": the loop end of a clip while it records, and where an envelope begins
 QUIET_S = 1.2  # abledump dumps a clip's notes once they were quiet for 1 s, on a 100 ms tick
@@ -774,7 +774,9 @@ def rebuild(replay, live):
     length = 0.0
     for tid in kinds["t"]:
         track = live.track(tid, order)
-        for path, idle in (("SavedPlayingSlot", "-2"), ("SavedPlayingOffset", "0")):
+        # -1 is a track that plays its Arrangement. A slot number is a Session clip that plays, and
+        # -2 is a track that was stopped in Session View: both silence the Arrangement on that track.
+        for path, idle in (("SavedPlayingSlot", "-1"), ("SavedPlayingOffset", "0")):
             if (
                 track.find(path) is not None
             ):  # or the Session clips that played at the save would play over the Arrangement
@@ -827,6 +829,10 @@ def rebuild(replay, live):
                 length = max(length, b)
                 free = b
         count["tracks with clips"] += bool(len(events))
+
+    position = live.live.find("Transport/CurrentTime")
+    if position is not None:
+        position.set("Value", "0")  # the set opens where the Arrangement begins, not where the song stood
 
     # Controls that were moved. A control in a rack that only ever moved in the same tick as a
     # macro of that rack is mapped to the macro: the macro is automated, and it follows.

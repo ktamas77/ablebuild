@@ -2,6 +2,19 @@
 
 Changes to ablebuild, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [0.1.1] - 2026-12-19
+
+### Fixed
+
+- A rebuilt set opened with every track stopped in Session View. That silences the Arrangement:
+  its clips were greyed out until Back to Arrangement was pressed. The tracks are now saved as
+  playing their Arrangement, which is how Live saves a track that has Arrangement clips.
+
+### Changed
+
+- A rebuilt set opens at the start of the Arrangement, not where the song stood when the set was
+  saved.
+
 ## [0.1.0] - 2026-12-19
 
 The first release: `ablebuild LOG [SET]` writes `<set name> (rebuilt).als` next to the set.
@@ -21,4 +34,5 @@ The first release: `ablebuild LOG [SET]` writes `<set name> (rebuilt).als` next 
 - A report of what was placed and what was left out, and a check that the set is the one the log
   ends with.
 
+[0.1.1]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.0
