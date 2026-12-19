@@ -319,6 +319,133 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(was[1].notes, now[2].notes)
 
 
+PUSH = "Ableton Push 3 Live Port"
+
+
+def kit(first=52, path="0", chains=()):
+    """A Drum Rack as abledump 0.7 logs it, showing the sixteen pads from this pitch."""
+    pads = list(range(first, first + 16)) if first else []
+    return {"device": path, "name": "Kit", "class": "DrumGroupDevice", "pads": pads, "chains": list(chains)}
+
+
+def played_log(*tracks, **song):
+    tracks = tracks or (track("t0", "Drums", devices=[kit()]),)
+    return Log(version="0.7.0").snapshot(list(tracks), **song).add("select", 0, track="t0")
+
+
+def press(log, beat, note, length=0.5, velocity=100, channel=1, port=PUSH, late=0.0):
+    """A pad or a key, pressed at this beat and let go after its length. The log has both lines late."""
+    for at, how in ((beat, velocity), (beat + length, 0)):
+        log.add("midi", at + late, port=port, at=1000 + at / 2, channel=channel, note=note, velocity=how)
+    return log
+
+
+class PlayedTest(unittest.TestCase):
+    def test_a_pad_of_a_drum_rack_plays_the_pitch_that_the_rack_shows_for_it(self):
+        log = press(played_log(), 4, 36, velocity=72)  # lower left
+        press(log, 5, 39)  # the fourth of the first row
+        press(log, 6, 44, length=1.5)  # the row above, first pad
+        press(log, 8, 63)  # the fourth row, fourth pad
+        self.assertEqual(
+            log.replay().played,
+            {
+                "t0": [
+                    [52, 4, 0.5, 72, False],
+                    [55, 5, 0.5, 100, False],
+                    [56, 6, 1.5, 100, False],
+                    [67, 8, 0.5, 100, False],
+                ]
+            },
+        )
+
+    def test_a_note_is_where_it_was_played_not_where_its_line_was_logged(self):
+        replay = press(played_log(), 4, 36, late=0.2).replay()
+        [[_, start, length, _, _]] = replay.played["t0"]
+        self.assertAlmostEqual(start, 4)
+        self.assertAlmostEqual(length, 0.5)
+
+    def test_the_rack_shows_other_pads_after_a_pads_event(self):
+        log = press(played_log(), 4, 36)
+        log.add("pads", 5, track="t0", device="0", pads=list(range(84, 100)))
+        press(log, 6, 36)
+        log.add("devices", 7, track="t0", devices=[kit(36)])  # the tree anew: it has the pads as they are
+        press(log, 8, 36)
+        self.assertEqual([note[0] for note in log.replay().played["t0"]], [52, 84, 36])
+
+    def test_a_drum_rack_inside_a_drum_rack_is_played_by_the_pads_of_the_outer_one(self):
+        outer = kit(36, chains=[{"name": "All", "in_note": -1, "devices": [kit(0, path="0/0/0")]}])
+        log = press(played_log(track("t0", "Kicks", devices=[outer])), 4, 37)
+        self.assertEqual([note[0] for note in log.replay().played["t0"]], [37])
+
+    def test_what_was_recorded_is_in_its_clip_and_is_not_kept_again(self):
+        log = played_log().add("song", 2, prop="session_record", value=True)
+        press(log, 4, 36)
+        log.add("song", 6, prop="session_record", value=False)
+        log.add("clip_added", 7, track="t0", slot=0, **info("take", is_recording=True))
+        press(log, 8, 36)
+        log.add("clip", 10, track="t0", slot=0, **info("take"))
+        press(log, 12, 36)
+        self.assertEqual([note[1] for note in log.replay().played["t0"]], [12])
+
+    def test_a_note_needs_a_running_transport_and_ends_when_it_stops(self):
+        log = played_log()
+        down = dict(port=PUSH, channel=1, velocity=100)
+        log.add("midi", 4, at=1002, note=36, **down)
+        log.add("song", 6, prop="is_playing", value=False)  # the beat stands from here
+        log.add("midi", 6, at=1004, note=36, **{**down, "velocity": 0})
+        press(log, 6, 37, length=0)
+        log.add("song", 6, prop="is_playing", value=True)
+        log.add("midi", 7, at=1003.5, note=38, **{**down, "velocity": 90})  # held when the log ends
+        log.add("end", 9)
+        replay = log.replay()
+        self.assertEqual(replay.played["t0"], [[52, 4, 2, 100, False], [54, 7, 2, 90, False]])
+        self.assertEqual(replay.skipped, {"stood": 1})
+
+    def test_a_pad_without_a_pitch_in_the_log_is_counted_and_left_out(self):
+        synth = track("t1", "Keys", devices=[{"device": "0", "name": "Synth", "class": "InstrumentVector"}])
+        log = played_log(track("t0", "Drums", devices=[kit()]), synth)
+        press(log, 4, 40)  # right of the sixteen
+        press(log, 5, 68)  # above them
+        log.add("select", 6, track="t1")
+        press(log, 7, 36)  # no Drum Rack: the layout of its pads is in no log
+        replay = log.replay()
+        self.assertEqual(replay.played, {})
+        self.assertEqual(replay.skipped, {"pitch": 3})
+
+    def test_nothing_is_selected_until_the_log_says_so(self):
+        log = Log(version="0.7.0").snapshot([track("t0", "Drums", devices=[kit()])])
+        replay = press(log, 4, 36).replay()
+        self.assertEqual((replay.played, replay.skipped), ({}, {"pitch": 1}))
+
+    def test_a_snapshot_of_abledump_08_says_what_is_selected(self):
+        log = Log(version="0.8.0").snapshot([track("t0", "Drums", devices=[kit()])])
+        log.events[-1]["selected"] = {"track": "t0", "scene": 0}
+        self.assertEqual([note[0] for note in press(log, 4, 36).replay().played["t0"]], [52])
+
+    def test_in_session_mode_a_pad_launches_a_clip_and_plays_no_note(self):
+        log = played_log().add("midi", 1, port=PUSH, at=1000.5, channel=0, cc=51, value=127, n=1)
+        press(log, 4, 36)
+        log.add("midi", 5, port=PUSH, at=1002.5, channel=0, cc=50, value=127, n=1)
+        press(log, 6, 36)
+        self.assertEqual([note[1] for note in log.replay().played["t0"]], [6])
+
+    def test_a_touched_encoder_is_no_pad_and_another_port_is_no_push(self):
+        log = press(played_log(), 4, 3, channel=0)  # an encoder is a note on channel 0
+        press(log, 5, 36, channel=0)
+        press(log, 6, 36, port="Ableton Push 3 User Port")
+        press(log, 7, 36, port="Some Keyboard")
+        replay = log.replay()
+        self.assertEqual((replay.played, replay.skipped), ({}, {}))
+
+    def test_the_keys_of_a_port_that_was_named_are_pitches_on_the_selected_track(self):
+        synth = track("t0", "Keys", devices=[{"device": "0", "name": "Synth", "class": "InstrumentVector"}])
+        log = press(played_log(synth), 4, 60, velocity=80, channel=0, port="Some Keyboard")
+        press(log, 5, 36)  # the Push, on a track without a Drum Rack
+        replay = ablebuild.Replay(log.events, ports=["Keyboard"])
+        self.assertEqual(replay.played, {"t0": [[60, 4, 0.5, 80, False]]})
+        self.assertEqual(replay.skipped, {"pitch": 1})
+
+
 class ClipTest(unittest.TestCase):
     def clip(self):
         return ET.fromstring(clip_xml("A", [(60, 0, 1), (62, 1, 1), (64, 2, 1)]))

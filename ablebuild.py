@@ -31,9 +31,12 @@ GRID = {5: 2, 6: 4 / 3, 7: 1, 8: 2 / 3, 9: 0.5, 10: 1 / 3, 11: 0.25, 12: 1 / 6, 
 # 96-minute set 93% of the launches were within these, the rest spread evenly: clips that were
 # deleted while they played. Make them seconds if a slow tempo ever pulls a launch out.
 EARLY, LATE = 0.05, 0.3
+SHORT = 1 / 64  # beats: the shortest note that a pad plays, should a log have its release before its press
 SHAPE = ("looping", "loop_start", "loop_end", "start_marker", "end_marker", "muted")
 ACTIVATOR = "Track Activator"  # a track's mute button, as Live names the control
 SILENT = 0.0003162277571  # -70 dB: the gain of a fader that is all the way down
+PUSH = re.compile(r"push.*live port", re.I)  # the MIDI port that has the pads of a Push, as abledump names it
+NOTE, SESSION = 50, 51  # controller numbers of the two mode buttons, as a Push 3 sent them
 
 
 def gain(value):
@@ -106,7 +109,14 @@ class Replay:
     again further back, the new part is moved behind the old one.
     """
 
-    def __init__(self, events):
+    def __init__(self, events, ports=()):
+        self.ports = ports  # names of MIDI ports whose notes are pitches: keyboards
+        self.selected = None  # the selected track: what is played, plays it
+        self.shown = {}  # (track id, device path) -> the pads that a Drum Rack shows since a "pads" event
+        self.mode = None  # what the pads of the Push are for: "note" or "session", None before its buttons say
+        self.held = {}  # (port, channel, note) -> [track id, pitch, time, velocity]: a played note that sounds
+        self.played = collections.defaultdict(list)  # track id -> notes that were played and not recorded
+        self.skipped = collections.Counter()  # why a played note is left out -> how many
         self.tracks = []  # track ids in the set's order: t0.. then r0.. then master
         self.names = {}  # track id -> name
         self.slots = {}  # track id -> {slot: Clip}
@@ -140,6 +150,7 @@ class Replay:
             self.end = max(self.end, self.time)
         for tid in list(self.playing):
             self.stop(tid, self.end)
+        self.release(self.end)
 
     # --- the set -----------------------------------------------------------
 
@@ -184,6 +195,7 @@ class Replay:
                 self.ids = {track["id"]: track["id"] for track in e["tracks"]}
             e = {**e, "tracks": [{**track, "id": self.ids[track["id"]]} for track in e["tracks"]]}
         song = e.get("song", {})
+        self.selected = e.get("selected", {}).get("track", self.selected)  # since abledump 0.8
         if self.tempo_first is None:
             self.tempo_first = self.bpm = e["tempo"]
             self.quant = song.get("clip_trigger_quantization", 4)
@@ -297,6 +309,7 @@ class Replay:
 
         walk(tree)
         self.devices[tid] = flat
+        self.shown = {key: pads for key, pads in self.shown.items() if key[0] != tid}  # the tree has them as they are
         for path, device in flat.items():
             for name, value, *_ in device.get("params", []):
                 self.first.setdefault((tid, path, device.get("name", ""), name), value)
@@ -405,6 +418,7 @@ class Replay:
             self.rec_until = math.inf if value else self.time
         elif prop == "is_playing" and not value:
             self.is_playing = False
+            self.release(self.time)
             for tid, (clip, _) in list(self.playing.items()):
                 self.stop(tid, self.time)
                 self.paused[tid] = (clip, None)
@@ -432,6 +446,68 @@ class Replay:
                 self.moves[key].append((self.time, change["value"], 0.0))
             else:
                 self.first[key] = change["value"]
+
+    # --- what was played ----------------------------------------------------
+
+    def on_select(self, e):
+        self.selected = e.get("track", self.selected)
+
+    def on_pads(self, e):
+        self.shown[e["track"], e["device"]] = e["pads"]
+
+    def pitches(self, tid):
+        """The sixteen pitches that the pads of a track's Drum Rack play now, or None. The rack is
+        the outermost one: a Drum Rack inside it has no pads."""
+        for path, device in self.devices.get(tid, {}).items():
+            pads = self.shown.get((tid, path), device.get("pads"))
+            if pads:
+                return pads
+
+    def on_midi(self, e):
+        """What a MIDI port sent, since abledump 0.6. A played note that no clip recorded is kept,
+        for the track that was selected: that is the track a Push plays."""
+        port, pad = e.get("port", ""), bool(PUSH.search(e.get("port", "")))
+        if pad and not e.get("channel") and e.get("value") and e.get("cc") in (NOTE, SESSION):
+            self.mode = "note" if e["cc"] == NOTE else "session"
+        if "velocity" not in e or not (pad or any(name in port for name in self.ports)):
+            return
+        key = (port, e.get("channel"), e["note"])
+        # abledump's rule 6: a note was played at `at`, which is t - at seconds before the beat of its line
+        when = self.time - (e["t"] - e.get("at", e["t"])) * self.bpm / 60
+        if not e["velocity"]:
+            if key in self.held:
+                self.sounded(self.held.pop(key), when)
+            return
+        pitch = e["note"]
+        if pad:
+            if not e.get("channel") or pitch < 36 or self.mode == "session":
+                return  # an encoder that is touched, or a pad that launches a clip
+            pads = self.pitches(self.selected)
+            column, row = (pitch - 36) % 8, (pitch - 36) // 8
+            if not pads or column > 3 or row > 3:
+                self.skipped["pitch"] += 1  # only the pads of a Drum Rack have their pitch in the log
+                return
+            pitch = pads[4 * row + column]
+        if self.selected not in self.slots:
+            self.skipped["track"] += 1
+        elif not self.is_playing:
+            self.skipped["stood"] += 1
+        elif not self.records(self.selected):
+            self.held[key] = [self.selected, pitch, when, e["velocity"]]
+
+    def records(self, tid):
+        """Is what is played on this track recorded? Then a clip has it, as Live made it."""
+        return self.rec_until == math.inf or any(c.info.get("is_recording") for c in self.slots[tid].values())
+
+    def sounded(self, held, end):
+        tid, pitch, start, velocity = held
+        self.played[tid].append([pitch, start, max(end - start, SHORT), velocity, False])
+
+    def release(self, time):
+        """The transport stopped, or the log ended: what was held, ends."""
+        for held in self.held.values():
+            self.sounded(held, time)
+        self.held = {}
 
 
 def bursts(events):
