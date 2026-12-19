@@ -784,9 +784,11 @@ class LiveSet:
         if track.tag != "MidiTrack" or any(part is None for part in parts) or routing.find("Target") is None:
             return None
         name = value(track, "Name/EffectiveName", "")
+        # A track that was not named has Live's own name, which begins with its number: "1-Kit".
+        own = value(track, "Name/UserName") or re.sub(r"^\d+-", "", name)
         new.set("Id", str(1 + max(int(other.get("Id")) for other in tracks)))
         for tag in ("EffectiveName", "UserName"):
-            new.find("Name/" + tag).set("Value", name + " played")
+            new.find("Name/" + tag).set("Value", own + " played")
         speaker.set("Value", "false")
         devices[:] = []
         self.arrangement(new)[:] = []

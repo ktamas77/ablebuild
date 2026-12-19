@@ -728,6 +728,16 @@ class PlayedBuildTest(unittest.TestCase):
         self.assertEqual(notes, [("52", "0", "0.5", "72"), ("55", "1", "0.5", "100"), ("56", "2", "1.5", "100")])
         self.assertEqual(len(first.find("Envelopes/Envelopes")), 0)
 
+    def test_the_new_track_is_named_after_the_track_without_the_number_that_live_gave_it(self):
+        self.tracks[0] = self.tracks[0].replace('"Drums"', '"1-Kit"')
+        _, root = self.build()
+        new = root.find("LiveSet/Tracks")[2]
+        self.assertEqual(new.find("Name/UserName").get("Value"), "Kit played")
+        self.assertEqual(new.find("DeviceChain/MidiOutputRouting/UpperDisplayString").get("Value"), "1-Kit")
+        self.tracks[0] = self.tracks[0].replace('<UserName Value="" />', '<UserName Value="2-Step" />')
+        _, root = self.build()
+        self.assertEqual(root.find("LiveSet/Tracks")[2].find("Name/UserName").get("Value"), "2-Step played")
+
     def test_what_can_be_automated_on_the_new_track_has_numbers_of_its_own(self):
         _, root = self.build()
         targets = [e.get("Id") for e in root.iter("AutomationTarget")]
