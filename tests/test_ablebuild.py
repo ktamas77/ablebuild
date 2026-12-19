@@ -704,6 +704,7 @@ class PlayedBuildTest(unittest.TestCase):
         self.assertEqual(new.find("Name/UserName").get("Value"), "Drums played")
         self.assertEqual(new.find("DeviceChain/MidiOutputRouting/Target").get("Value"), "MidiOut/Track.0/DeviceIn.0.0")
         self.assertEqual(new.find("DeviceChain/MidiOutputRouting/UpperDisplayString").get("Value"), "Drums")
+        self.assertEqual(new.find("DeviceChain/MidiOutputRouting/LowerDisplayString").get("Value"), "1-Kit")
         self.assertEqual(new.find("DeviceChain/Mixer/Speaker/Manual").get("Value"), "false")
         self.assertEqual(len(new.find("DeviceChain/DeviceChain/Devices")), 0)
         self.assertEqual(ablebuild.LiveSet.session(new), {})
@@ -807,12 +808,27 @@ class PlayedBuildTest(unittest.TestCase):
         self.assertIn("note: 1 played note left out: the song stood, so the log has no beat for them", report)
         self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
 
-    def test_an_instrument_behind_another_device_is_not_played_yet(self):
+    def test_an_instrument_behind_another_device_is_named_by_its_id_not_its_place(self):
         self.devices = [{"device": "0", "class": "MidiArpeggiator"}, kit(path="1")]
-        self.tracks[0] = self.tracks[0].replace("<Devices>", '<Devices><MidiArpeggiator Id="1" />')
+        self.tracks[0] = self.tracks[0].replace("<Devices>", '<Devices><MidiArpeggiator Id="7" />')
         report, root = self.build()
-        self.assertIn("note: 3 played notes left out: their instrument is not the first device of its track", report)
-        self.assertEqual(len(root.find("LiveSet/Tracks")), 2)
+        self.assertIn("played: 3 notes that no clip recorded, on 1 new track", report)
+        routing = root.find("LiveSet/Tracks")[2].find("DeviceChain/MidiOutputRouting")
+        self.assertEqual(routing.find("Target").get("Value"), "MidiOut/Track.0/DeviceIn.0.0")  # the rack has the id 0
+        self.assertEqual(routing.find("LowerDisplayString").get("Value"), "1-Kit")
+
+    def test_what_is_left_out_does_not_move_what_is_placed(self):
+        self.devices = [{"device": "0", "class": "MidiArpeggiator"}, kit(path="1")]  # the set has no such device
+        early = press(self.performance(), 9, 36)  # before the first clip, which is launched at beat 16
+        report, with_played = self.build(log=early)
+        self.assertIn("note: 4 played notes left out", report)
+        self.devices = [kit()]
+        _, without = self.build("--no-played", log=press(self.performance(), 9, 36))
+        self.assertEqual(
+            [ET.tostring(t) for t in with_played.find("LiveSet/Tracks")],
+            [ET.tostring(t) for t in without.find("LiveSet/Tracks")],
+        )
+        self.assertEqual(ablebuild.LiveSet.arrangement(with_played.find("LiveSet/Tracks")[0])[0].get("Time"), "0")
 
     def test_a_track_without_a_drum_rack_has_no_pitches_for_its_pads(self):
         self.devices = [{"device": "0", "class": "Operator", "type": "instrument"}]

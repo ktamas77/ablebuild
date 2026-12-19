@@ -136,9 +136,6 @@ ablebuild says what it did and what it left out. Nothing is left out without a l
 - **Solo, arm and the crossfader** are not rebuilt. Live cannot automate solo and arm.
 - **Played without recording: pads of a Drum Rack.** A pad of another instrument has no pitch in
   the log: its layout follows the scale and the octave of the Push, which no log has.
-- **Played without recording: the instrument is the first device of its track.** Notes for an
-  instrument behind another device are left out and counted. How Live names such a device for
-  MIDI To was not seen in a set yet.
 - **Played without recording: what the pad sent.** The notes go straight to the instrument, so a
   MIDI effect in front of it does not get them, and a pad held with Note Repeat on is one long
   note. Pressure and slides are not carried over. Notes played while the song stood are left out:
@@ -169,6 +166,10 @@ ablebuild was made with one real performance: 96 minutes, 15 tracks, 14,928 even
   where the pads were played. MIDI To of a new track showed the track and its Drum Rack, and with
   the track switched on, the pads sounded through that rack over the clip. Every other track was
   written as it is with `--no-played`.
+- How a track sends its notes to a device of another track was read from two sets in which that
+  was set up by hand in Live 12.4.17: to a Drum Rack that is the first device of its track, and
+  to an instrument behind a MIDI effect rack. The second showed that Live names the device by
+  its id, not by its place on the track.
 - The tests run it on small logs and sets that they make themselves, and on
   `samples/abledump-0.7.jsonl`: that session as abledump wrote it, with every name made up.
 

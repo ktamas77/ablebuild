@@ -766,14 +766,14 @@ class LiveSet:
                 return best, True
         return (self.midi[0] if self.midi else None), False
 
-    def add_played(self, track, device):
+    def add_played(self, track, device, shown):
         """Add a MIDI track for what was played on this track and not recorded. It has no devices
         and no clips, and its notes play a device of this track: "MIDI To" this track, with the
         device chosen below it and not "Track In", so this track keeps playing its own clips.
         The new track comes after every other track, so no track of the set moves or gets
         another number, and it is switched off: the set sounds as it does without it, until
-        someone turns it on. Returns the new track, or None for a set that stores a track in a
-        way that ablebuild does not know."""
+        someone turns it on. shown is the name of the device. Returns the new track, or None
+        for a set that stores a track in a way that ablebuild does not know."""
         tracks = self.live.find("Tracks")
         counter = self.live.find("NextPointeeId")
         new = copy.deepcopy(track)
@@ -814,10 +814,13 @@ class LiveSet:
             if element.get("Id") and (element.tag.endswith("Target") or element.tag.startswith(POINTEES)):
                 element.set("Id", counter.get("Value"))
                 counter.set("Value", str(int(counter.get("Value")) + 1))
+        # As Live wrote it in two sets: to a Drum Rack that is the first device of its track, and to
+        # an instrument with the id 10 behind a MIDI effect. The device is named by its id, not by
+        # its place. The two other values are what Live shows until it has found the device.
         routing.find("Target").set("Value", "MidiOut/Track.%s/DeviceIn.%s.0" % (track.get("Id"), device.get("Id")))
-        for tag in ("UpperDisplayString", "LowerDisplayString"):
+        for tag, text in (("UpperDisplayString", name), ("LowerDisplayString", "1-" + shown)):
             if routing.find(tag) is not None:
-                routing.find(tag).set("Value", name)
+                routing.find(tag).set("Value", text)
         last = max(i for i, other in enumerate(tracks) if other.tag != "ReturnTrack")
         tracks.insert(last + 1, new)
         return new
@@ -938,8 +941,32 @@ def rebuild(replay, live, played=True):
         lines.append("warning: is this the set as it was saved at the end of the log? The clips may be wrong.")
 
     # Clips that played.
-    by_hand = {tid: replay.played[tid] for tid in kinds["t"] if played and replay.played.get(tid)}
-    starts = [start for _, _, start, _ in replay.segments] + [n[1] for heard in by_hand.values() for n in heard]
+    # What was played and no clip recorded gets a new track that plays the instrument it was played
+    # on. Which of it can be placed is settled here: what is left out must not move the rest.
+    unplaced = collections.Counter()  # why -> how many notes
+    by_hand = {}  # track id -> (its new track, the notes)
+    for tid in kinds["t"] if played else ():
+        heard = replay.played.get(tid)
+        if not heard:
+            continue
+        track = live.track(tid, order)
+        path = instrument(replay.devices.get(tid, {}))
+        device = None if path is None else device_at(track, path)
+        new = None
+        if path is None:
+            why = "the log does not tell the instrument of their track"
+        elif device is None:
+            why = "the set does not have their instrument where the log has it"
+        elif not live.midi:
+            why = "the set has no MIDI clip to make theirs from"
+        else:
+            new = live.add_played(track, device, replay.devices[tid][path].get("name", ""))
+            why = "the set stores its tracks in a way that ablebuild does not know"
+        if new is None:
+            unplaced[why] += len(heard)
+        else:
+            by_hand[tid] = (new, heard)
+    starts = [start for _, _, start, _ in replay.segments] + [n[1] for _, heard in by_hand.values() for n in heard]
     origin = min(starts) // replay.bar * replay.bar if starts else 0.0  # the Arrangement begins at the first clip's bar
     by_track = collections.defaultdict(list)
     for tid, clip, start, end in replay.segments:
@@ -999,29 +1026,7 @@ def rebuild(replay, live, played=True):
                 free = b
         count["tracks with clips"] += bool(len(events))
 
-    # What was played and no clip recorded: on a new track that plays the instrument it was played on.
-    unplaced = collections.Counter()  # why -> how many notes
-    for tid, heard in by_hand.items():
-        track = live.track(tid, order)
-        path = instrument(replay.devices.get(tid, {}))
-        device = None if path is None else device_at(track, path)
-        new = None
-        if path is None:
-            why = "the log does not tell the instrument of their track"
-        elif device is None:
-            why = "the set does not have their instrument where the log has it"
-        elif not live.midi:
-            why = "the set has no MIDI clip to make theirs from"
-        elif (path, device.get("Id")) != ("0", "0"):
-            # ponytail: Live names the device by a number, and only a first device with the number 0
-            # was seen: its place and its id are both 0. Which of the two it is, a set must show.
-            why = "their instrument is not the first device of its track"
-        else:
-            new = live.add_played(track, device)
-            why = "the set stores its tracks in a way that ablebuild does not know"
-        if new is None:
-            unplaced[why] += len(heard)
-            continue
+    for new, heard in by_hand.values():
         events = live.arrangement(new)
         for start, end, phrase in phrases([[n[0], n[1] - origin] + n[2:] for n in heard], replay.bar):
             clip = copy.deepcopy(live.midi[0])
