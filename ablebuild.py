@@ -18,7 +18,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 
-__version__ = "0.1.1"  # also in CHANGELOG.md
+__version__ = "0.2.0"  # also in CHANGELOG.md
 
 FOREVER = 63072000  # Live's "no end": the loop end of a clip while it records, and where an envelope begins
 QUIET_S = 1.2  # abledump dumps a clip's notes once they were quiet for 1 s, on a 100 ms tick
@@ -31,9 +31,13 @@ GRID = {5: 2, 6: 4 / 3, 7: 1, 8: 2 / 3, 9: 0.5, 10: 1 / 3, 11: 0.25, 12: 1 / 6, 
 # 96-minute set 93% of the launches were within these, the rest spread evenly: clips that were
 # deleted while they played. Make them seconds if a slow tempo ever pulls a launch out.
 EARLY, LATE = 0.05, 0.3
+POINTEES = ("Pointee", "ControllerTargets.")  # with every tag that ends in Target: what has a number of its own
+SHORT = 1 / 64  # beats: the shortest note that a pad plays, should a log have its release before its press
 SHAPE = ("looping", "loop_start", "loop_end", "start_marker", "end_marker", "muted")
 ACTIVATOR = "Track Activator"  # a track's mute button, as Live names the control
 SILENT = 0.0003162277571  # -70 dB: the gain of a fader that is all the way down
+PUSH = re.compile(r"push.*live port", re.I)  # the MIDI port that has the pads of a Push, as abledump names it
+NOTE, SESSION = 50, 51  # controller numbers of the two mode buttons, as a Push 3 sent them
 
 
 def gain(value):
@@ -106,7 +110,15 @@ class Replay:
     again further back, the new part is moved behind the old one.
     """
 
-    def __init__(self, events):
+    def __init__(self, events, ports=()):
+        self.ports = ports  # names of MIDI ports whose notes are pitches: keyboards
+        self.selected = None  # the selected track: what is played, plays it
+        self.shown = {}  # (track id, device path) -> the pads that a Drum Rack shows since a "pads" event
+        self.mode = None  # what the pads of the Push are for: "note" or "session", None before its buttons say
+        self.held = {}  # (port, channel, note) -> [track id, pitch, time, velocity]: a played note that sounds
+        self.played = collections.defaultdict(list)  # track id -> notes that were played and not recorded
+        self.skipped = collections.Counter()  # why a played note is left out -> how many
+        self.unread = collections.Counter()  # a port that is no Push and was not named -> the notes it sent
         self.tracks = []  # track ids in the set's order: t0.. then r0.. then master
         self.names = {}  # track id -> name
         self.slots = {}  # track id -> {slot: Clip}
@@ -140,6 +152,7 @@ class Replay:
             self.end = max(self.end, self.time)
         for tid in list(self.playing):
             self.stop(tid, self.end)
+        self.release(self.end)
 
     # --- the set -----------------------------------------------------------
 
@@ -184,6 +197,7 @@ class Replay:
                 self.ids = {track["id"]: track["id"] for track in e["tracks"]}
             e = {**e, "tracks": [{**track, "id": self.ids[track["id"]]} for track in e["tracks"]]}
         song = e.get("song", {})
+        self.selected = e.get("selected", {}).get("track", self.selected)  # since abledump 0.8
         if self.tempo_first is None:
             self.tempo_first = self.bpm = e["tempo"]
             self.quant = song.get("clip_trigger_quantization", 4)
@@ -297,6 +311,7 @@ class Replay:
 
         walk(tree)
         self.devices[tid] = flat
+        self.shown = {key: pads for key, pads in self.shown.items() if key[0] != tid}  # the tree has them as they are
         for path, device in flat.items():
             for name, value, *_ in device.get("params", []):
                 self.first.setdefault((tid, path, device.get("name", ""), name), value)
@@ -405,6 +420,7 @@ class Replay:
             self.rec_until = math.inf if value else self.time
         elif prop == "is_playing" and not value:
             self.is_playing = False
+            self.release(self.time)
             for tid, (clip, _) in list(self.playing.items()):
                 self.stop(tid, self.time)
                 self.paused[tid] = (clip, None)
@@ -432,6 +448,71 @@ class Replay:
                 self.moves[key].append((self.time, change["value"], 0.0))
             else:
                 self.first[key] = change["value"]
+
+    # --- what was played ----------------------------------------------------
+
+    def on_select(self, e):
+        self.selected = e.get("track", self.selected)
+
+    def on_pads(self, e):
+        self.shown[e["track"], e["device"]] = e["pads"]
+
+    def pitches(self, tid):
+        """The sixteen pitches that the pads of a track's Drum Rack play now, or None. The rack is
+        the outermost one: a Drum Rack inside it has no pads."""
+        for path, device in self.devices.get(tid, {}).items():
+            pads = self.shown.get((tid, path), device.get("pads"))
+            if pads:
+                return pads
+
+    def on_midi(self, e):
+        """What a MIDI port sent, since abledump 0.6. A played note that no clip recorded is kept,
+        for the track that was selected: that is the track a Push plays."""
+        port, pad = e.get("port", ""), bool(PUSH.search(e.get("port", "")))
+        if pad and not e.get("channel") and e.get("value") and e.get("cc") in (NOTE, SESSION):
+            self.mode = "note" if e["cc"] == NOTE else "session"
+        if "velocity" not in e:
+            return
+        if not (pad or any(name.lower() in port.lower() for name in self.ports)):
+            self.unread[port] += bool(e["velocity"]) and "push" not in port.lower()
+            return
+        key = (port, e.get("channel"), e["note"])
+        # abledump's rule 6: a note was played at `at`, which is t - at seconds before the beat of its line
+        when = self.time - (e["t"] - e.get("at", e["t"])) * self.bpm / 60
+        if not e["velocity"]:
+            if key in self.held:
+                self.sounded(self.held.pop(key), when)
+            return
+        pitch = e["note"]
+        if pad:
+            if not e.get("channel") or pitch < 36 or self.mode == "session":
+                return  # an encoder that is touched, or a pad that launches a clip
+            pads = self.pitches(self.selected)
+            column, row = (pitch - 36) % 8, (pitch - 36) // 8
+            if not pads or column > 3 or row > 3:
+                self.skipped["pitch"] += 1  # only the pads of a Drum Rack have their pitch in the log
+                return
+            pitch = pads[4 * row + column]
+        if self.selected not in self.slots:
+            self.skipped["track"] += 1
+        elif not self.is_playing:
+            self.skipped["stood"] += 1
+        elif not self.records(self.selected):
+            self.held[key] = [self.selected, pitch, when, e["velocity"]]
+
+    def records(self, tid):
+        """Is what is played on this track recorded? Then a clip has it, as Live made it."""
+        return self.rec_until == math.inf or any(c.info.get("is_recording") for c in self.slots[tid].values())
+
+    def sounded(self, held, end):
+        tid, pitch, start, velocity = held
+        self.played[tid].append([pitch, start, max(end - start, SHORT), velocity, False])
+
+    def release(self, time):
+        """The transport stopped, or the log ended: what was held, ends."""
+        for held in self.held.values():
+            self.sounded(held, time)
+        self.held = {}
 
 
 def bursts(events):
@@ -556,6 +637,40 @@ def place(clip, number, start, end, info, origin):
             found.set("Value", new if isinstance(new, str) else num(new))
 
 
+def empty(clip, name):
+    """Take out of a MIDI clip what is in it, and name it: a blank for notes that the set has no clip for."""
+    for path in ("Notes/KeyTracks", "Notes/PerNoteEventStore/EventLists", "Envelopes/Envelopes"):
+        if clip.find(path) is not None:
+            clip.find(path)[:] = []
+    if clip.find("Name") is not None:
+        clip.find("Name").set("Value", name)
+
+
+def phrases(notes, bar):
+    """Played notes as the clips that hold them: [start, end, notes]. A clip begins and ends on a
+    bar line, and a bar in which nothing sounds parts two clips."""
+    found = []
+    for note in sorted(notes, key=lambda note: note[1]):
+        start, end = note[1] // bar * bar, math.ceil((note[1] + note[2]) / bar) * bar
+        if found and start <= found[-1][1]:
+            found[-1][1] = max(found[-1][1], end)
+            found[-1][2].append(note)
+        else:
+            found.append([start, end, [note]])
+    return found
+
+
+def instrument(devices):
+    """The path of the device that the notes of a track play: its instrument. None if the log does
+    not tell."""
+    for path, device in devices.items():
+        if "/" not in path and device.get("type") == "instrument":
+            return path
+    for path, device in devices.items():  # before abledump 0.8 a device has no type: a Drum Rack tells by its pads
+        if device.get("pads"):
+            return path.split("/")[0]
+
+
 def device_at(track, path):
     """The device that the log calls 0/2/1: device 0, chain 2, device 1."""
     devices = track.find("DeviceChain/DeviceChain/Devices")
@@ -651,6 +766,65 @@ class LiveSet:
                 return best, True
         return (self.midi[0] if self.midi else None), False
 
+    def add_played(self, track, device, shown):
+        """Add a MIDI track for what was played on this track and not recorded. It has no devices
+        and no clips, and its notes play a device of this track: "MIDI To" this track, with the
+        device chosen below it and not "Track In", so this track keeps playing its own clips.
+        The new track comes after every other track, so no track of the set moves or gets
+        another number, and it is switched off: the set sounds as it does without it, until
+        someone turns it on. shown is the name of the device. Returns the new track, or None
+        for a set that stores a track in a way that ablebuild does not know."""
+        tracks = self.live.find("Tracks")
+        counter = self.live.find("NextPointeeId")
+        new = copy.deepcopy(track)
+        routing = new.find("DeviceChain/MidiOutputRouting")
+        devices = new.find("DeviceChain/DeviceChain/Devices")
+        speaker = new.find("DeviceChain/Mixer/Speaker/Manual")
+        parts = [counter, routing, devices, speaker, self.arrangement(new), new.find("Name/UserName")]
+        if track.tag != "MidiTrack" or any(part is None for part in parts) or routing.find("Target") is None:
+            return None
+        name = value(track, "Name/EffectiveName", "")
+        # A track that was not named has Live's own name, which begins with its number: "1-Kit".
+        own = value(track, "Name/UserName") or re.sub(r"^\d+-", "", name)
+        new.set("Id", str(1 + max(int(other.get("Id")) for other in tracks)))
+        for tag in ("EffectiveName", "UserName"):
+            new.find("Name/" + tag).set("Value", own + " played")
+        speaker.set("Value", "false")
+        devices[:] = []
+        self.arrangement(new)[:] = []
+        for holder in new.findall("DeviceChain/MainSequencer/ClipSlotList/ClipSlot/ClipSlot/Value"):
+            holder[:] = []
+        for path, idle in (
+            ("AutomationEnvelopes/Envelopes", None),
+            ("TrackGroupId", "-1"),  # in no group
+            ("SavedPlayingSlot", "-1"),  # it plays its Arrangement
+            ("SavedPlayingOffset", "0"),
+            ("Name/MemorizedFirstClipName", ""),
+            ("DeviceChain/Mixer/SoloSink", "false"),
+            ("DeviceChain/MainSequencer/Recorder/IsArmed", "false"),
+            ("DeviceChain/MainSequencer/MonitoringEnum", "1"),  # Auto: with In it would not play its clips
+        ):
+            found = new.find(path)
+            if found is not None and idle is None:
+                found[:] = []
+            elif found is not None:
+                found.set("Value", idle)
+        # What can be automated or mapped has a number that no other thing in the set has.
+        for element in new.iter():
+            if element.get("Id") and (element.tag.endswith("Target") or element.tag.startswith(POINTEES)):
+                element.set("Id", counter.get("Value"))
+                counter.set("Value", str(int(counter.get("Value")) + 1))
+        # As Live wrote it in two sets: to a Drum Rack that is the first device of its track, and to
+        # an instrument with the id 10 behind a MIDI effect. The device is named by its id, not by
+        # its place. The two other values are what Live shows until it has found the device.
+        routing.find("Target").set("Value", "MidiOut/Track.%s/DeviceIn.%s.0" % (track.get("Id"), device.get("Id")))
+        for tag, text in (("UpperDisplayString", name), ("LowerDisplayString", "1-" + shown)):
+            if routing.find(tag) is not None:
+                routing.find(tag).set("Value", text)
+        last = max(i for i, other in enumerate(tracks) if other.tag != "ReturnTrack")
+        tracks.insert(last + 1, new)
+        return new
+
     def target(self, track, path, name, device):
         """Where a logged parameter is automated: (AutomationTarget id, logged value -> stored
         value), or the reason why it is not."""
@@ -729,8 +903,9 @@ def plural(number, word):
     return "%d %s%s" % (number, word, "" if number == 1 else "s")
 
 
-def rebuild(replay, live):
-    """Write what the log played into the set's Arrangement. Returns the lines of the report."""
+def rebuild(replay, live, played=True):
+    """Write what the log played into the set's Arrangement. Returns the lines of the report.
+    played: also what was played and no clip recorded, on new tracks."""
     order = replay.tracks
     kinds = {kind: [tid for tid in order if tid[0] == kind] for kind in "tr"}
     for kind, what in (("t", "tracks"), ("r", "return tracks")):
@@ -766,7 +941,32 @@ def rebuild(replay, live):
         lines.append("warning: is this the set as it was saved at the end of the log? The clips may be wrong.")
 
     # Clips that played.
-    starts = [start for _, _, start, _ in replay.segments]
+    # What was played and no clip recorded gets a new track that plays the instrument it was played
+    # on. Which of it can be placed is settled here: what is left out must not move the rest.
+    unplaced = collections.Counter()  # why -> how many notes
+    by_hand = {}  # track id -> (its new track, the notes)
+    for tid in kinds["t"] if played else ():
+        heard = replay.played.get(tid)
+        if not heard:
+            continue
+        track = live.track(tid, order)
+        path = instrument(replay.devices.get(tid, {}))
+        device = None if path is None else device_at(track, path)
+        new = None
+        if path is None:
+            why = "the log does not tell the instrument of their track"
+        elif device is None:
+            why = "the set does not have their instrument where the log has it"
+        elif not live.midi:
+            why = "the set has no MIDI clip to make theirs from"
+        else:
+            new = live.add_played(track, device, replay.devices[tid][path].get("name", ""))
+            why = "the set stores its tracks in a way that ablebuild does not know"
+        if new is None:
+            unplaced[why] += len(heard)
+        else:
+            by_hand[tid] = (new, heard)
+    starts = [start for _, _, start, _ in replay.segments] + [n[1] for _, heard in by_hand.values() for n in heard]
     origin = min(starts) // replay.bar * replay.bar if starts else 0.0  # the Arrangement begins at the first clip's bar
     by_track = collections.defaultdict(list)
     for tid, clip, start, end in replay.segments:
@@ -806,11 +1006,7 @@ def rebuild(replay, live):
                     if not known:  # another clip, used as a blank
                         count["blank"] += 1
                         count["empty"] += notes is None
-                        for path in ("Notes/KeyTracks", "Notes/PerNoteEventStore/EventLists", "Envelopes/Envelopes"):
-                            if new.find(path) is not None:
-                                new.find(path)[:] = []
-                        if new.find("Name") is not None:
-                            new.find("Name").set("Value", str(info.get("name", "")))
+                        empty(new, str(info.get("name", "")))
                     if notes is not None:
                         set_notes(new, notes)
                 envelopes = new.find("Envelopes/Envelopes")
@@ -829,6 +1025,18 @@ def rebuild(replay, live):
                 length = max(length, b)
                 free = b
         count["tracks with clips"] += bool(len(events))
+
+    for new, heard in by_hand.values():
+        events = live.arrangement(new)
+        for start, end, phrase in phrases([[n[0], n[1] - origin] + n[2:] for n in heard], replay.bar):
+            clip = copy.deepcopy(live.midi[0])
+            empty(clip, "played")
+            set_notes(clip, [[n[0], n[1] - start] + n[2:] for n in phrase])
+            place(clip, len(events), start, end, {}, start)
+            events.append(clip)
+            length = max(length, end)
+        count["played"] += len(heard)
+        count["played tracks"] += 1
 
     position = live.live.find("Transport/CurrentTime")
     if position is not None:
@@ -883,6 +1091,29 @@ def rebuild(replay, live):
             plural(count["tempo"], "breakpoint"),
         )
     )
+    if count["played"]:
+        lines.append(
+            "played: %s that no clip recorded, on %s after the others, switched off"
+            % (plural(count["played"], "note"), plural(count["played tracks"], "new track"))
+        )
+    if played:
+        for reason, text in (
+            ("pitch", "only the pads of a Drum Rack have their pitch in the log"),
+            ("stood", "the song stood, so the log has no beat for them"),
+            ("track", "the log does not say which track was selected"),
+        ):
+            unplaced[text] += replay.skipped[reason]
+        unplaced["their track was removed since"] += sum(
+            len(heard) for tid, heard in replay.played.items() if tid not in by_hand
+        )
+        for reason, number in unplaced.items():
+            if number:
+                lines.append("note: %s left out: %s" % (plural(number, "played note"), reason))
+        for port, number in replay.unread.items():
+            if number:
+                lines.append(
+                    'note: %s of "%s" not read. --ports names a keyboard to read' % (plural(number, "note"), port)
+                )
     for key, text in (
         ("blank", "%s not in the set any more: placed with the notes of the log, without MPE and envelopes"),
         ("empty", "%s placed empty: the log has no notes for it and the set has no such clip"),
@@ -917,6 +1148,20 @@ def main(argv=None):
     parser.add_argument("set", nargs="?", help="the saved set (.als). Default: the path that the log has for it")
     parser.add_argument("-o", "--output", help='the set to write. Default: "<set name> (rebuilt).als" next to the set')
     parser.add_argument("-f", "--force", action="store_true", help="write over the output if it is there")
+    parser.add_argument(
+        "--no-played",
+        action="store_true",
+        help="leave out what was played and no clip recorded. Without this it goes on new tracks after "
+        "the others, each playing the instrument that it was played on, and switched off",
+    )
+    parser.add_argument(
+        "--ports",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a MIDI port of the log to read as a keyboard: its notes are the pitches, played on the "
+        "selected track. A part of the name is enough. The pads of a Push are read without this",
+    )
     parser.add_argument("--version", action="version", version="ablebuild " + __version__)
     args = parser.parse_args(argv)
 
@@ -937,13 +1182,13 @@ def main(argv=None):
         raise SystemExit("%s is there already. Give -f to write over it, or -o for another name." % output)
 
     live = LiveSet(source)
-    replay = Replay(events)
+    replay = Replay(events, args.ports)
     creator = live.root.get("Creator", "an unknown Live")
     print("log: %d events, %d minutes" % (len(events), round((events[-1]["t"] - events[0]["t"]) / 60)))
     print("set: %s, written by %s" % (os.path.basename(source), creator))
     if not creator.startswith("Ableton Live 12"):
         print("warning: ablebuild was made with sets of Live 12, and this one is of another version")
-    for line in rebuild(replay, live):
+    for line in rebuild(replay, live, not args.no_played):
         print(line)
     live.save(output)
     print("wrote %s" % output)

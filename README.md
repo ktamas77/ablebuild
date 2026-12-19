@@ -6,8 +6,9 @@
 
 [abledump](https://github.com/ktamas77/abledump) writes down what happens in a Live Set while you
 perform. ablebuild reads that log and the set you saved afterwards, and writes a new set with the
-performance on the Arrangement timeline: every clip where it played, as it was when it played, and
-every control you moved as automation.
+performance on the Arrangement timeline: every clip where it played, as it was when it played,
+every control you moved as automation, and the pads you played without recording, on tracks of
+their own.
 
 ```console
 $ ablebuild ~/abledump/"20261218-202713 my set.jsonl"
@@ -48,9 +49,15 @@ With the one file, run `python3 ablebuild.py` wherever this README says `ablebui
 `LOG` is the log in `~/abledump`. `SET` is the saved `.als`. Leave it out if the log knows where
 the set is: abledump 0.2 and later write the path of a set that was saved when the log began.
 
-It writes `<set name> (rebuilt).als` next to the set. `-o FILE` writes somewhere else, and `-f`
-writes over a file that is there already. Open the new set in Live and press Tab for Arrangement
-View.
+It writes `<set name> (rebuilt).als` next to the set. Open the new set in Live and press Tab for
+Arrangement View.
+
+| Option | What it does |
+|---|---|
+| `-o FILE` | Write the new set somewhere else. |
+| `-f` | Write over a file that is there already. |
+| `--no-played` | Leave out [what you played without recording](#what-you-played-without-recording). |
+| `--ports NAME` | Read a MIDI port of the log as a keyboard. A part of its name is enough, and the option can be given more than once. |
 
 ## What it rebuilds
 
@@ -74,13 +81,39 @@ The Arrangement begins at the bar where the first clip started. What was in the 
 before is replaced. Session View is left as it is, and no Session clip is set to play, so that
 the Arrangement is heard.
 
+## What you played without recording
+
+With abledump 0.6 or later the log has what a Push sent, so it has the pads you played while
+nothing was recording: a fill over a playing clip, a part you tried and did not keep. No clip has
+those notes. ablebuild puts them on new tracks:
+
+- **One new track for each track that was played that way**, named `<track> played`. It has no
+  devices. Its **MIDI To** is the track it was played on, with that track's instrument chosen
+  below it, so its notes play the same instrument while the track keeps playing its own clips.
+- **The new tracks come after all others.** No track of yours moves or gets another number, and
+  every other track is written exactly as it is without them.
+- **They are switched off.** The rebuilt set sounds as it does without them. Turn one on to hear
+  what you played, and keep it, move it or delete it.
+- **The notes are in clips named `played`**, which begin and end on bar lines. A note is where you
+  pressed the pad and as long as you held it, with the velocity of the press.
+- **What a clip recorded is not placed again.** The clip has it.
+
+A log in which nothing was played that way adds no track, and `--no-played` leaves all of this
+out.
+
+A pad has a pitch in the log only on a Drum Rack: the sixteen pads that the rack shows, with
+abledump 0.7 or later. Other pads are counted in the report and left out. `--ports NAME` reads
+another MIDI port of the log as a keyboard: its notes are the pitches, played on the track that
+was selected. The report names a port that sent notes and was not read.
+
 ## The report
 
 ablebuild says what it did and what it left out. Nothing is left out without a line.
 
 - `check` compares the clips at the end of the log with the clips of the set, note for note. If
   most differ, this is not the set that the log ends with, and a warning says so.
-- `clips` and `automation` count what was placed.
+- `clips` and `automation` count what was placed, and `played` counts the notes that no clip
+  recorded and the new tracks they are on.
 - Each `note` is something that is not in the result, with the count and the reason: a clip the
   set does not have any more, parameters on a device that was removed, parameters that ablebuild
   cannot find in the set.
@@ -101,7 +134,15 @@ ablebuild says what it did and what it left out. Nothing is left out without a l
 - **Live's own devices.** A parameter is automated if the set stores it under the name that Live
   shows. That holds for some (EQ Three) and not for most. The others are named in the report.
 - **Solo, arm and the crossfader** are not rebuilt. Live cannot automate solo and arm.
-- **Notes you played without recording** are not in any clip, so they are not in the result.
+- **Played without recording: pads of a Drum Rack.** A pad of another instrument has no pitch in
+  the log: its layout follows the scale and the octave of the Push, which no log has.
+- **Played without recording: what the pad sent.** The notes go straight to the instrument, so a
+  MIDI effect in front of it does not get them, and a pad held with Note Repeat on is one long
+  note. Pressure and slides are not carried over. Notes played while the song stood are left out:
+  the log has no beat for them.
+- **Played without recording: a keyboard.** `--ports` was made from what the log holds for a MIDI
+  port, and was not tried with a keyboard. Its notes need abledump 0.8 or later, which says which
+  device of a track is the instrument.
 - **A clip that already played when the log began** is placed from its start: where in its loop
   it was is not in the log.
 - **One time signature.** The bar length is the one the log begins with.
@@ -119,7 +160,18 @@ ablebuild was made with one real performance: 96 minutes, 15 tracks, 14,928 even
 - What it writes was compared with 87,197 Arrangement clips in 399 sets that Live 12 wrote.
 - Live 12.4.17 opened the rebuilt set of that performance without an error and played it from
   the Arrangement, with the automation moving the controls.
-- The tests run it on small logs and sets that they make themselves.
+- What was played without recording was checked with a session of five minutes with a Push 3:
+  pads of two Drum Racks, played over a running clip. Live 12.4.17 opened the rebuilt set without
+  an error. The two new tracks came after the others and were switched off, with their clips
+  where the pads were played. MIDI To of a new track showed the track and its Drum Rack, and with
+  the track switched on, the pads sounded through that rack over the clip. Every other track was
+  written as it is with `--no-played`.
+- How a track sends its notes to a device of another track was read from two sets in which that
+  was set up by hand in Live 12.4.17: to a Drum Rack that is the first device of its track, and
+  to an instrument behind a MIDI effect rack. The second showed that Live names the device by
+  its id, not by its place on the track.
+- The tests run it on small logs and sets that they make themselves, and on
+  `samples/abledump-0.7.jsonl`: that session as abledump wrote it, with every name made up.
 
 Not checked by a machine: that a rebuilt set sounds as the performance did. If Live refuses a
 rebuilt set or a part is in the wrong place, please

@@ -2,6 +2,26 @@
 
 Changes to ablebuild, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- What was played without recording is in the result. With abledump 0.6 or later the log has
+  what a Push sent, and with 0.7 the pitches of the pads of a Drum Rack. Notes that no clip
+  recorded are put on a new track for each track they were played on, named `<track> played`. Its
+  MIDI To is that track's instrument, so the notes sound as they did and the track keeps playing
+  its own clips.
+- The new tracks come after all others and are switched off. No track of the set moves, every
+  other track is written exactly as before, and the rebuilt set sounds the same until one of them
+  is turned on. A log in which nothing was played that way adds no track.
+- `--no-played` leaves out what was played without recording.
+- `--ports NAME` reads a MIDI port of the log as a keyboard: its notes are the pitches, played on
+  the selected track. The report names a port that sent notes and was not read.
+- The report has a `played` line, and a `note` for every played note that was left out, with the
+  reason.
+- A log of abledump 0.8 says which track was selected when it began, and which device of a track
+  is its instrument. Both are read.
+
 ## [0.1.1] - 2026-12-19
 
 ### Fixed
@@ -34,5 +54,6 @@ The first release: `ablebuild LOG [SET]` writes `<set name> (rebuilt).als` next 
 - A report of what was placed and what was left out, and a check that the set is the one the log
   ends with.
 
+[0.2.0]: https://github.com/ktamas77/ablebuild/releases/tag/v0.2.0
 [0.1.1]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.0
