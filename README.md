@@ -163,7 +163,14 @@ ablebuild was made with one real performance: 96 minutes, 15 tracks, 14,928 even
 - What it writes was compared with 87,197 Arrangement clips in 399 sets that Live 12 wrote.
 - Live 12.4.17 opened the rebuilt set of that performance without an error and played it from
   the Arrangement, with the automation moving the controls.
-- The tests run it on small logs and sets that they make themselves.
+- What was played without recording was checked with a session of five minutes with a Push 3:
+  pads of two Drum Racks, played over a running clip. Live 12.4.17 opened the rebuilt set without
+  an error. The two new tracks came after the others and were switched off, with their clips
+  where the pads were played. MIDI To of a new track showed the track and its Drum Rack, and with
+  the track switched on, the pads sounded through that rack over the clip. Every other track was
+  written as it is with `--no-played`.
+- The tests run it on small logs and sets that they make themselves, and on
+  `samples/abledump-0.7.jsonl`: that session as abledump wrote it, with every name made up.
 
 Not checked by a machine: that a rebuilt set sounds as the performance did. If Live refuses a
 rebuilt set or a part is in the wrong place, please
