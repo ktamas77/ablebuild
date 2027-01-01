@@ -84,7 +84,7 @@ class Log:
 
 
 def segments(replay):
-    return [(tid, clip.info["name"], start, end) for tid, clip, start, end in replay.segments]
+    return [(tid, clip.info["name"], start, end) for tid, clip, start, end, _ in replay.segments]
 
 
 # --- a set, as Live writes it ----------------------------------------------
@@ -325,7 +325,7 @@ class ReplayTest(unittest.TestCase):
         log.add("song", 30, prop="session_record", value=True)
         log.add("notes", 40, track="t0", slot=0, clip="A", notes=second)  # quiet for 2.4 beats, and a loop of 4
         log.add("end", 48)
-        ((_, clip, start, end),) = log.replay().segments
+        ((_, clip, start, end, _),) = log.replay().segments
         pieces = [(a, b, notes) for a, b, _, notes in ablebuild.pieces(clip, start, end)]
         self.assertEqual([(a, b) for a, b, _ in pieces], [(16.0, 33.6), (33.6, 48.0)])
         self.assertEqual([notes for _, _, notes in pieces], [first, second])
@@ -349,6 +349,103 @@ class ReplayTest(unittest.TestCase):
         now = log.add("scenes", 8, scenes=[], clips=grid).replay().slots["t0"]
         self.assertEqual([now[slot].notes[0][0] for slot in (0, 1, 2)], [60, 60, 72])
         self.assertEqual(was[1].notes, now[2].notes)
+
+    def captured(self, grid, slot=1, late=0.4, clips=None):
+        """A launches at 16. At 26.3 the scene is captured into this slot: Live plays the copy at once, and the log has
+        the scenes only after that."""
+        log = Log().snapshot([track("t0", "Bass", clips or {0: info("A", 8.0)})]).launch("t0", 0, 16)
+        log.add("track", 26.3, track="t0", prop="playing_slot_index", value=slot, clip="A")
+        log.add("param", 26.4, track="t0", device="mixer", param="Track Volume", value=0.5)
+        return log.add("scenes", 26.3 + late, scenes=[], clips={"t0": grid})
+
+    def test_a_captured_scene_plays_on_where_its_clips_were(self):
+        log = self.captured({"0": info("A", 8.0), "1": info("A", 8.0)}).add("end", 40)
+        replay = log.replay()
+        self.assertEqual([segment[2:] for segment in replay.segments], [(16.0, 26.3, 16.0), (26.3, 40.0, 16.0)])
+        self.assertEqual([clip for _, clip, *_ in replay.segments], [replay.slots["t0"][0], replay.slots["t0"][1]])
+        self.assertEqual(replay.unknown, 0)
+
+    def test_a_captured_scene_is_found_when_live_was_busy_for_seconds(self):
+        log = self.captured({"0": info("A", 8.0), "1": info("A", 8.0)}, late=6).add("end", 40)  # 3 s
+        self.assertEqual(segments(log.replay()), [("t0", "A", 16.0, 26.3), ("t0", "A", 26.3, 40.0)])
+
+    def test_a_scene_captured_above_another_does_not_play_the_clip_that_was_in_its_place(self):
+        grid = {"0": info("A", 8.0), "1": info("A", 8.0), "2": info("B")}
+        log = self.captured(grid, clips={0: info("A", 8.0), 1: info("B")}).add("end", 40)
+        played = log.replay().segments
+        self.assertEqual({(clip.info["name"], launch) for _, clip, _, _, launch in played}, {("A", 16.0)})
+        self.assertEqual(sum(end - start for _, _, start, end, _ in played), 24.0)
+
+    def test_a_captured_clip_has_the_notes_of_the_clip_that_played_not_of_the_one_above(self):
+        same = info("A", 8.0)
+        log = Log().snapshot([track("t0", "Bass", {0: same, 1: same})])
+        log.add("notes", 4, track="t0", slot=0, clip="A", notes=[[60, 0.0, 1.0, 100, False]])
+        log.add("notes", 4, track="t0", slot=1, clip="A", notes=[[72, 0.0, 1.0, 100, False]])
+        log.launch("t0", 0, 16).add("track", 26.3, track="t0", prop="playing_slot_index", value=2, clip="A")
+        log.add("scenes", 26.5, scenes=[], clips={"t0": {"0": same, "1": same, "2": same}})
+        self.assertEqual(log.add("end", 40).replay().segments[-1][1].notes[0][0], 60)
+
+    def test_every_track_of_a_captured_scene_has_the_notes_that_played_if_they_are_logged_one_by_one(self):
+        same = info("A", 8.0)
+        log = Log().snapshot([track(tid, tid, {0: same, 1: same}) for tid in ("t0", "t1")])
+        for tid in ("t0", "t1"):
+            log.add("notes", 4, track=tid, slot=0, clip="A", notes=[[60, 0.0, 1.0, 100, False]])
+            log.add("notes", 4, track=tid, slot=1, clip="A", notes=[[72, 0.0, 1.0, 100, False]])
+        log.launch("t0", 0, 16).launch("t1", 0, 16)
+        log.add("track", 26.3, track="t0", prop="playing_slot_index", value=2, clip="A")
+        log.add("track", 26.31, track="t1", prop="playing_slot_index", value=2, clip="A")
+        log.add("scenes", 26.5, scenes=[], clips={tid: {"0": same, "1": same, "2": same} for tid in ("t0", "t1")})
+        slots = log.add("end", 40).replay().slots
+        self.assertEqual([slots[tid][2].notes[0][0] for tid in ("t0", "t1")], [60, 60])
+
+    def test_a_scene_captured_twice_before_the_log_has_the_scenes(self):
+        log = Log().snapshot([track("t0", "Bass", {0: info("A", 8.0)})]).launch("t0", 0, 16)
+        for beat, slot in ((26.3, 1), (29.1, 2)):
+            log.add("track", beat, track="t0", prop="playing_slot_index", value=slot, clip="A")
+        log.add("scenes", 29.5, scenes=[], clips={"t0": {str(slot): info("A", 8.0) for slot in range(3)}})
+        starts = [segment[2:] for segment in log.add("end", 40).replay().segments]
+        self.assertEqual(starts, [(16.0, 26.3, 16.0), (26.3, 29.1, 16.0), (29.1, 40.0, 16.0)])
+
+    def test_a_clip_plays_on_when_a_scene_above_it_is_deleted(self):
+        same = info("A", 8.0)  # the scene that is deleted looks as the one that plays
+        log = Log().snapshot([track("t0", "Bass", {0: same, 1: same})])
+        log.add("notes", 4, track="t0", slot=0, clip="A", notes=[[60, 0.0, 1.0, 100, False]])
+        log.add("notes", 4, track="t0", slot=1, clip="A", notes=[[72, 0.0, 1.0, 100, False]])
+        log.launch("t0", 1, 16).add("track", 26.3, track="t0", prop="playing_slot_index", value=0, clip="A")
+        log.add("scenes", 26.5, scenes=[], clips={"t0": {"0": same}}).add("end", 40)
+        replay = log.replay()
+        self.assertEqual([segment[2:] for segment in replay.segments], [(16.0, 40.0, 16.0)])
+        self.assertEqual(replay.segments[0][1].notes[0][0], 72)
+        self.assertIs(replay.slots["t0"][0], replay.segments[0][1])
+
+    def test_a_captured_clip_has_the_notes_that_came_just_before(self):
+        log = Log().snapshot([track("t0", "Bass", {0: info("A", 8.0)})]).launch("t0", 0, 16)
+        # An undo gives the slot another clip: the log has that first, and its notes a second later.
+        log.add("clip_added", 24.6, track="t0", slot=0, **info("A", 8.0))
+        log.add("track", 24.6, track="t0", prop="playing_slot_index", value=0, clip="A")
+        log.add("notes", 26, track="t0", slot=0, clip="A", notes=[[60, 0.0, 1.0, 100, False]])
+        log.add("track", 26.3, track="t0", prop="playing_slot_index", value=1, clip="A")
+        log.add("scenes", 26.5, scenes=[], clips={"t0": {"0": info("A", 8.0), "1": info("A", 8.0)}}).add("end", 40)
+        self.assertEqual(log.replay().slots["t0"][1].notes, [[60, 0.0, 1.0, 100, False]])
+
+    def test_a_recording_that_starts_before_a_scene_is_added_is_a_clip_of_its_own(self):
+        log = Log().snapshot([track("t0", "Bass", {0: info("A", 8.0)})]).launch("t0", 0, 16)
+        new = info("A", 8.0, is_recording=True, loop_end=63072000.0)
+        log.add("clip_added", 26.3, track="t0", slot=1, **new)
+        log.add("track", 26.3, track="t0", prop="playing_slot_index", value=1, clip="A")
+        log.add("scenes", 27, scenes=[], clips={"t0": {"0": info("A", 8.0), "1": new}}).add("end", 40)
+        self.assertEqual([segment[2:] for segment in log.replay().segments], [(16.0, 26.3, 16.0), (26.3, 40.0, 26.3)])
+
+    def test_a_clip_of_a_captured_scene_starts_anew_when_it_is_launched(self):
+        log = self.captured({"0": info("A", 8.0), "1": info("A", 8.0)}).launch("t0", 0, 32).launch("t0", 1, 36)
+        starts = [segment[2:] for segment in log.add("end", 40).replay().segments]
+        self.assertEqual(starts, [(16.0, 26.3, 16.0), (26.3, 32.0, 16.0), (32.0, 36.0, 32.0), (36.0, 40.0, 36.0)])
+
+    def test_a_scene_that_was_added_while_a_launch_waited_leaves_the_launch_as_it_was(self):
+        log = Log().snapshot([track("t0", "Bass", {0: info("A"), 1: info("B")})]).launch("t0", 0, 16)
+        log.launch("t0", 1, 24).add("scenes", 24.5, scenes=[], clips={"t0": {"0": info("A"), "2": info("B")}})
+        starts = [segment[2:] for segment in log.add("end", 40).replay().segments]
+        self.assertEqual(starts, [(16.0, 24.0, 16.0), (24.0, 40.0, 24.0)])
 
 
 PUSH = "Ableton Push 3 Live Port"
@@ -611,6 +708,22 @@ class BuildTest(unittest.TestCase):
             len(bass.findall("DeviceChain/MainSequencer/ClipSlotList/ClipSlot/ClipSlot/Value/MidiClip")), 1
         )
 
+    def test_a_clip_of_a_captured_scene_is_placed_from_where_its_loop_was(self):
+        write_set(self.set, [track_xml(0, "Bass", [clip_xml("A", [(60, 0, 1)])] * 2)])
+        log = Log(path=self.set).snapshot([track("t0", "Bass", {0: info("A")})]).launch("t0", 0, 16)
+        log.add("track", 25.5, track="t0", prop="playing_slot_index", value=1, clip="A")
+        log.add("scenes", 25.7, scenes=[], clips={"t0": {"0": info("A"), "1": info("A")}}).add("end", 40)
+        log.write(self.log)
+        self.assertNotIn("does not describe", run(self.log))
+        with gzip.open(self.out) as f:
+            bass = ET.parse(f).getroot().find("LiveSet/Tracks/MidiTrack")
+        clips = bass.find("DeviceChain/MainSequencer/ClipTimeable/ArrangerAutomation/Events")
+        found = [
+            tuple(clip.find(path).get("Value") for path in ("CurrentStart", "CurrentEnd", "Loop/StartRelative"))
+            for clip in clips
+        ]
+        self.assertEqual(found, [("0", "9.5", "0"), ("9.5", "24", "1.5")])
+
     def test_a_clip_that_was_deleted_is_made_from_the_notes_of_the_log(self):
         keys = self.build()[1].find("LiveSet/Tracks")[1]
         (clip,) = keys.find("DeviceChain/MainSequencer/ClipTimeable/ArrangerAutomation/Events")
@@ -855,7 +968,7 @@ class SampleTest(unittest.TestCase):
         sample = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "samples")
         replay = ablebuild.Replay(ablebuild.read_log(os.path.join(sample, "abledump-0.7.jsonl")))
         self.assertEqual(replay.tracks, ["t0", "t1", "t3", "t2", "r0", "master"])
-        self.assertEqual([(tid, round(end - start)) for tid, _, start, end in replay.segments][0][0], "t0")
+        self.assertEqual([(tid, round(end - start)) for tid, _, start, end, _ in replay.segments][0][0], "t0")
         self.assertEqual(len(replay.segments), 4)
         self.assertEqual({tid: len(notes) for tid, notes in replay.played.items()}, {"t0": 12, "t1": 17})
         self.assertLessEqual({note[0] for note in replay.played["t1"]}, set(replay.pitches("t1")))

@@ -18,11 +18,12 @@ import os
 import re
 import xml.etree.ElementTree as ET
 
-__version__ = "0.2.0"  # also in CHANGELOG.md
+__version__ = "0.2.1"  # also in CHANGELOG.md
 
 FOREVER = 63072000  # Live's "no end": the loop end of a clip while it records, and where an envelope begins
 QUIET_S = 1.2  # abledump dumps a clip's notes once they were quiet for 1 s, on a 100 ms tick
 TICK_S = 0.1  # abledump logs a parameter at most once a tick
+BUSY_S = 5  # abledump logs new scenes on its next tick. Live was seen to take 3 s to call it
 BURST = 32  # more parameters than this in one tick are a preset that loaded, not a hand: abledump's own rule
 # Song.clip_trigger_quantization -> beats. The settings that are not here are bars, or None (0).
 GRID = {5: 2, 6: 4 / 3, 7: 1, 8: 2 / 3, 9: 0.5, 10: 1 / 3, 11: 0.25, 12: 1 / 6, 13: 0.125}
@@ -122,9 +123,9 @@ class Replay:
         self.tracks = []  # track ids in the set's order: t0.. then r0.. then master
         self.names = {}  # track id -> name
         self.slots = {}  # track id -> {slot: Clip}
-        self.playing = {}  # track id -> (Clip, time it started)
+        self.playing = {}  # track id -> (Clip, time it started in this slot, time it was launched)
         self.paused = {}  # the same, while the transport stands
-        self.segments = []  # (track id, Clip, start, end): a clip sounded
+        self.segments = []  # (track id, Clip, start, end, launch): a clip sounded. Its loop counts from the launch
         self.devices = {}  # track id -> {device path: device}, the mixer as "mixer"
         self.moves = {}  # (track id, device path, device name, parameter) -> [(time, value, a tick in beats)]
         self.first = {}  # the same key -> the value before it was moved
@@ -140,9 +141,11 @@ class Replay:
         self.unknown = 0  # launches of a clip that the log never described
         self.groups = set()  # track ids of group tracks
         self.fired = {}  # track id -> the slot whose launch button was pressed last
+        self.at = {}  # track id -> the slot that Live said plays
+        self.ahead = (None, 0.0)  # a "scenes" event that was read before its turn, and when
         self.ids = None  # an old log's track id -> our name for the track, see rekey()
         self.made = 0
-        for event in bursts(events):
+        for event in bursts(foretold(events)):
             if self.ids and "track" in event:
                 event = {**event, "track": self.ids.get(event["track"], event["track"])}
             self.time = event.get("beat", 0.0) + self.shift
@@ -229,7 +232,7 @@ class Replay:
         if new and clip:
             # ponytail: a clip that already played when the log began is placed from its start.
             # Where in its loop it was is not in the log.
-            (self.playing if self.is_playing else self.paused)[tid] = (clip, self.time)
+            (self.playing if self.is_playing else self.paused)[tid] = (clip, self.time, self.time)
 
     def drop(self, tid):
         self.stop(tid, self.time)
@@ -264,7 +267,9 @@ class Replay:
         clips that look the same and hold other notes."""
         ids = self.ids or {}
         grids = {
-            ids.get(tid, tid): {int(slot): info for slot, info in infos.items()} for tid, infos in e["clips"].items()
+            ids.get(tid, tid): {int(slot): info for slot, info in infos.items()}
+            for tid, infos in e["clips"].items()
+            if ids.get(tid, tid) in self.slots  # a track that is new brings its clips itself
         }
         tids = sorted(grids)
         was = [
@@ -381,16 +386,38 @@ class Replay:
         elif e["prop"] == "playing_slot_index":
             clip = self.slots.get(tid, {}).get(value)
             now = self.playing.get(tid) or self.paused.get(tid)
-            if self.fired.pop(tid, None) != value and clip and now and now[0] is clip:
+            pressed = self.fired.pop(tid, None) == value
+            elsewhere, self.at[tid] = value != self.at.get(tid), value
+            if not pressed and clip and now and now[0] is clip:
                 # Live says it again when the clip only changes its state, as when recording
                 # ends: the clip plays on. Only a pressed launch button starts it anew.
                 return
-            time = self.snap(e["beat"]) + self.shift
+            time = launch = self.snap(e["beat"]) + self.shift
+            if not pressed and elsewhere and now and self.same(now[0], clip, e.get("info")):
+                # The clip that plays is in another slot, and nobody launched it: it plays on where it was.
+                if self.ahead[0] is not e["scenes"]:  # once for all tracks
+                    self.ahead = (e["scenes"], self.time)
+                    self.on_scenes(e["scenes"])
+                if now[0] not in self.slots[tid].values():  # a scene above it was deleted
+                    self.slots[tid][value] = now[0]
+                clip, launch = self.slots[tid].get(value), now[2]
+                if clip is now[0]:
+                    return
+                if clip and clip.versions[0][0] == self.ahead[1]:  # the scene was captured: a copy, made just now
+                    clip.versions[0][2] = now[0].notes
             self.stop(tid, time)
             if clip:
-                (self.playing if self.is_playing else self.paused)[tid] = (clip, time)
+                (self.playing if self.is_playing else self.paused)[tid] = (clip, time, launch)
             elif value >= 0 and tid in self.slots and tid not in self.groups:
                 self.unknown += 1
+
+    @staticmethod
+    def same(now, clip, info):
+        """Is this the clip that plays, in a slot of scenes that the log has only later? By its look,
+        or by its name if the log knows no clip there yet: what has no clip yet was not launched."""
+        if not info:
+            return False
+        return look(info) == look(now.info) or (not clip and info.get("name") == now.info.get("name"))
 
     def snap(self, beat):
         """A launch to the grid line it was quantized to, if it is close to one."""
@@ -403,9 +430,9 @@ class Replay:
     def stop(self, tid, time):
         self.paused.pop(tid, None)
         if tid in self.playing:
-            clip, start = self.playing.pop(tid)
+            clip, start, launch = self.playing.pop(tid)
             if time > start:
-                self.segments.append((tid, clip, start, time))
+                self.segments.append((tid, clip, start, time, launch))
 
     # --- the song and its controls -----------------------------------------
 
@@ -421,16 +448,16 @@ class Replay:
         elif prop == "is_playing" and not value:
             self.is_playing = False
             self.release(self.time)
-            for tid, (clip, _) in list(self.playing.items()):
+            for tid, (clip, *_) in list(self.playing.items()):
                 self.stop(tid, self.time)
-                self.paused[tid] = (clip, None)
+                self.paused[tid] = (clip, None, None)
         elif prop == "is_playing":
             self.is_playing = True
             if self.time < self.end:  # the transport went back: this part goes behind the last one, on a bar line
                 self.shift = math.ceil(self.end / self.bar) * self.bar - e["beat"] // self.bar * self.bar
                 self.time = e["beat"] + self.shift
-            for tid, (clip, _) in self.paused.items():  # Live starts the clips that were launched from their start
-                self.playing[tid] = (clip, self.time)
+            for tid, (clip, *_) in self.paused.items():  # Live starts the clips that were launched from their start
+                self.playing[tid] = (clip, self.time, self.time)
             self.paused = {}
 
     def on_param(self, e):
@@ -513,6 +540,21 @@ class Replay:
         for held in self.held.values():
             self.sounded(held, time)
         self.held = {}
+
+
+def foretold(events):
+    """The events. A clip that begins to play has with it what the log says of its slot up to a tick
+    later: Live starts the clips of a new scene at once, and abledump logs that at once, but the
+    new scenes on its next tick."""
+    events, scenes = list(events), None
+    for i in reversed(range(len(events))):
+        event = events[i]
+        if event.get("e") == "scenes":
+            scenes = event
+        elif event.get("prop") == "playing_slot_index" and scenes and scenes["t"] - event["t"] < BUSY_S:
+            info = scenes["clips"].get(event["track"], {}).get(str(event["value"]))
+            events[i] = {**event, "scenes": scenes, "info": info}
+    return events
 
 
 def bursts(events):
@@ -966,11 +1008,11 @@ def rebuild(replay, live, played=True):
             unplaced[why] += len(heard)
         else:
             by_hand[tid] = (new, heard)
-    starts = [start for _, _, start, _ in replay.segments] + [n[1] for _, heard in by_hand.values() for n in heard]
+    starts = [start for _, _, start, *_ in replay.segments] + [n[1] for _, heard in by_hand.values() for n in heard]
     origin = min(starts) // replay.bar * replay.bar if starts else 0.0  # the Arrangement begins at the first clip's bar
     by_track = collections.defaultdict(list)
-    for tid, clip, start, end in replay.segments:
-        by_track[tid].append((start - origin, end - origin, clip))
+    for tid, clip, start, end, launch in replay.segments:
+        by_track[tid].append((start - origin, end - origin, clip, launch - origin))
     length = 0.0
     for tid in kinds["t"]:
         track = live.track(tid, order)
@@ -987,7 +1029,7 @@ def rebuild(replay, live, played=True):
         session = live.session(track)
         events[:] = []  # the Arrangement is rebuilt, not added to
         free = 0.0
-        for start, end, clip in sorted(by_track[tid], key=lambda segment: segment[:2]):
+        for start, end, clip, launch in sorted(by_track[tid], key=lambda segment: segment[:2]):
             start = max(start, free)
             for a, b, info, notes in pieces(clip, start + origin, end + origin):
                 a, b = a - origin, b - origin
@@ -1019,7 +1061,7 @@ def rebuild(replay, live, played=True):
                         count["session automation"] += 1
                     elif not local:
                         envelopes.remove(envelope)
-                place(new, len(events), a, b, info, start)
+                place(new, len(events), a, b, info, launch)
                 events.append(new)
                 count["clips"] += 1
                 length = max(length, b)

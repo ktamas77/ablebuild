@@ -2,6 +2,18 @@
 
 Changes to ablebuild, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [0.2.1] - 2027-01-01
+
+### Fixed
+
+- A track was silent after its playing clip was captured into a new scene, until something else
+  was launched on it. Live plays the copy at once, and the log has it before it has the new scene:
+  ablebuild did not know the clip yet and left it out. In six of eight real logs that was 1 to
+  10 % of what played. If the new scene took the place of another one, the clip that had been there
+  could be placed instead.
+- A clip that was captured into a new scene, or moved up because a scene above it was deleted,
+  started its loop again. It now plays on from where it was.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added
@@ -54,6 +66,7 @@ The first release: `ablebuild LOG [SET]` writes `<set name> (rebuilt).als` next 
 - A report of what was placed and what was left out, and a check that the set is the one the log
   ends with.
 
+[0.2.1]: https://github.com/ktamas77/ablebuild/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ktamas77/ablebuild/releases/tag/v0.2.0
 [0.1.1]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.1
 [0.1.0]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.0
