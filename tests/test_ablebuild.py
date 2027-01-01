@@ -404,7 +404,13 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(launches(made(log(), 6, 34.11)), [(34.11, 0)])
         # Record was pressed while a launched clip waited for the bar.
         waited = log().launch("t0", 0, 4).launch("t0", 1, 46.83)
+        waited.add("song", 46.83, prop="session_record", value=True)  # the log has it after the launch
         self.assertEqual(launches(waited), [(4, 4), (46.83, 4)])
+        # A Follow Action, a clip with a quantization of its own, a launch that was logged early or late:
+        # they are off the grid too, and begin at the clip's start.
+        for pressed in (True, False):
+            other = log().launch("t0", 0, 4).launch("t0", 1, 10.5, pressed)
+            self.assertEqual(launches(other), [(4, 4), (10.5, 10.5)])
         # With the quantization off every launch is off the grid, and begins at the clip's start.
         free = log().add("song", 1, prop="clip_trigger_quantization", value=0).launch("t0", 0, 8.05, pressed=False)
         self.assertEqual(launches(free), [(8.05, 8.05)])

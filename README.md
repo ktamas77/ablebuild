@@ -172,7 +172,7 @@ ablebuild was made with one real performance: 96 minutes, 15 tracks, 14,928 even
   written as it is with `--no-played`.
 - Where a clip is in its loop was compared with Live 12.4.17: a scene was captured, captured again
   and one above it deleted, and clips were made, doubled and recorded over while the song played.
-  All 22 playing positions that Live gave are those that ablebuild reads from the log.
+  All 26 playing positions that Live gave are those that ablebuild reads from the log.
 - How a track sends its notes to a device of another track was read from two sets in which that
   was set up by hand in Live 12.4.17: to a Drum Rack that is the first device of its track, and
   to an instrument behind a MIDI effect rack. The second showed that Live names the device by

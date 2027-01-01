@@ -23,6 +23,7 @@ __version__ = "0.2.2"  # also in CHANGELOG.md
 FOREVER = 63072000  # Live's "no end": the loop end of a clip while it records, and where an envelope begins
 QUIET_S = 1.2  # abledump dumps a clip's notes once they were quiet for 1 s, on a 100 ms tick
 TICK_S = 0.1  # abledump logs a parameter at most once a tick
+JUST = 0.5  # beats. Push starts a clip that it made at once: the log had 0.13 beats between the two at most
 BUSY_S = 5  # abledump logs new scenes on its next tick. Live was seen to take 3 s to call it
 BURST = 32  # more parameters than this in one tick are a preset that loaded, not a hand: abledump's own rule
 # Song.clip_trigger_quantization -> beats. The settings that are not here are bars, or None (0).
@@ -395,9 +396,11 @@ class Replay:
             line, playing = self.snap(e["beat"]), self.playing.get(tid)
             time = launch = (e["beat"] if line is None else line) + self.shift
             if line is None and clip and clip.info.get("looping") and not clip.info.get("is_recording"):
-                # It did not wait for the grid: Push starts a clip that it made or doubled at once, and Live
-                # then plays it from where the track's clip was, or the song if the track was silent.
-                launch = playing[2] if playing else self.shift
+                # Push does not wait for the grid when it made or doubled the clip just now, or when Record is
+                # pressed. Live then plays it from where the track's clip was, or the song if it was silent.
+                # Any other start off the grid, as by a Follow Action, is from the clip's beginning.
+                if e.get("record") or self.time - clip.versions[0][0] < JUST:
+                    launch = playing[2] if playing else self.shift
             if not pressed and elsewhere and now and self.same(now[0], clip, e.get("info")):
                 # The clip that plays is in another slot, and nobody launched it: it plays on where it was.
                 if self.ahead[0] is not e["scenes"]:  # once for all tracks
@@ -550,15 +553,19 @@ class Replay:
 def foretold(events):
     """The events. A clip that begins to play has with it what the log says of its slot up to a tick
     later: Live starts the clips of a new scene at once, and abledump logs that at once, but the
-    new scenes on its next tick."""
-    events, scenes = list(events), None
+    new scenes on its next tick. And it has with it whether Record was switched on with it."""
+    events, scenes, record = list(events), None, math.inf
     for i in reversed(range(len(events))):
         event = events[i]
         if event.get("e") == "scenes":
             scenes = event
-        elif event.get("prop") == "playing_slot_index" and scenes and scenes["t"] - event["t"] < BUSY_S:
-            info = scenes["clips"].get(event["track"], {}).get(str(event["value"]))
-            events[i] = {**event, "scenes": scenes, "info": info}
+        elif event.get("prop") == "session_record" and event["value"]:
+            record = event["t"]
+        elif event.get("prop") == "playing_slot_index":
+            events[i] = event = {**event, "record": record - event["t"] < TICK_S}
+            if scenes and scenes["t"] - event["t"] < BUSY_S:
+                event["scenes"] = scenes
+                event["info"] = scenes["clips"].get(event["track"], {}).get(str(event["value"]))
     return events
 
 

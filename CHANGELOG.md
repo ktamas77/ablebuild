@@ -10,7 +10,7 @@ Changes to ablebuild, newest first. Versions follow [semantic versioning](https:
   beat, until the next launch on its track. Push starts such a clip at once, and Live plays it from
   where the track's clip was, or from where the song is if the track was silent: ablebuild started
   it from its beginning. The same goes for a clip that waited for its launch when Record was
-  pressed. Recordings, and launches with the quantization off, are placed as before.
+  pressed. Every other clip begins at its start, as before.
 
 ## [0.2.1] - 2027-01-01
 
