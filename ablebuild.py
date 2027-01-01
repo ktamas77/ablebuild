@@ -18,7 +18,7 @@ import os
 import re
 import xml.etree.ElementTree as ET
 
-__version__ = "0.2.1"  # also in CHANGELOG.md
+__version__ = "0.2.2"  # also in CHANGELOG.md
 
 FOREVER = 63072000  # Live's "no end": the loop end of a clip while it records, and where an envelope begins
 QUIET_S = 1.2  # abledump dumps a clip's notes once they were quiet for 1 s, on a 100 ms tick
@@ -392,7 +392,12 @@ class Replay:
                 # Live says it again when the clip only changes its state, as when recording
                 # ends: the clip plays on. Only a pressed launch button starts it anew.
                 return
-            time = launch = self.snap(e["beat"]) + self.shift
+            line, playing = self.snap(e["beat"]), self.playing.get(tid)
+            time = launch = (e["beat"] if line is None else line) + self.shift
+            if line is None and clip and clip.info.get("looping") and not clip.info.get("is_recording"):
+                # It did not wait for the grid: Push starts a clip that it made or doubled at once, and Live
+                # then plays it from where the track's clip was, or the song if the track was silent.
+                launch = playing[2] if playing else self.shift
             if not pressed and elsewhere and now and self.same(now[0], clip, e.get("info")):
                 # The clip that plays is in another slot, and nobody launched it: it plays on where it was.
                 if self.ahead[0] is not e["scenes"]:  # once for all tracks
@@ -420,12 +425,12 @@ class Replay:
         return look(info) == look(now.info) or (not clip and info.get("name") == now.info.get("name"))
 
     def snap(self, beat):
-        """A launch to the grid line it was quantized to, if it is close to one."""
+        """A launch to the grid line it was quantized to. None if no line is close: it did not wait for one."""
         grid = GRID.get(self.quant, self.bar if self.quant else 0)
         if not grid:
             return beat
         line = round(beat / grid) * grid
-        return line if -EARLY <= beat - line <= LATE else beat
+        return line if -EARLY <= beat - line <= LATE else None
 
     def stop(self, tid, time):
         self.paused.pop(tid, None)

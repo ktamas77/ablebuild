@@ -66,6 +66,8 @@ Arrangement View.
   looped clip that is cut by a change starts again inside its loop, so it sounds on.
 - **Scenes you captured or deleted while they played.** The clips play on where their loops were,
   as they do in Live.
+- **Clips that Push made or doubled while the song played.** They start at once, in step with the
+  clip they replaced, or with the song if the track was silent.
 - **Clips as they were.** A clip you kept playing while you added notes is placed in the versions
   it had: the bars before the overdub do not have the new notes. The clip itself comes from the
   set, with what the log does not know: MPE, release velocities, MIDI controller envelopes.
@@ -168,6 +170,9 @@ ablebuild was made with one real performance: 96 minutes, 15 tracks, 14,928 even
   where the pads were played. MIDI To of a new track showed the track and its Drum Rack, and with
   the track switched on, the pads sounded through that rack over the clip. Every other track was
   written as it is with `--no-played`.
+- Where a clip is in its loop was compared with Live 12.4.17: a scene was captured, captured again
+  and one above it deleted, and clips were made, doubled and recorded over while the song played.
+  All 22 playing positions that Live gave are those that ablebuild reads from the log.
 - How a track sends its notes to a device of another track was read from two sets in which that
   was set up by hand in Live 12.4.17: to a Drum Rack that is the first device of its track, and
   to an instrument behind a MIDI effect rack. The second showed that Live names the device by

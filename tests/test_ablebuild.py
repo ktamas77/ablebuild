@@ -385,6 +385,32 @@ class ReplayTest(unittest.TestCase):
         log.add("scenes", 26.5, scenes=[], clips={"t0": {"0": same, "1": same, "2": same}})
         self.assertEqual(log.add("end", 40).replay().segments[-1][1].notes[0][0], 60)
 
+    def test_a_clip_that_did_not_wait_for_the_grid_plays_on_from_where_the_track_was(self):
+        """Push makes a clip, or doubles one, and starts it at once "in legato". What is expected
+        here is where Live 12.4.17 played when that was done to it."""
+
+        def made(log, slot, beat, **more):
+            log.add("clip_added", beat - 0.1, track="t0", slot=slot, **info("N%d" % slot, 7.0, **more))
+            return log.launch("t0", slot, beat, pressed=False)
+
+        def launches(log):
+            return [(start, launch) for _, _, start, _, launch in log.add("end", 60).replay().segments]
+
+        def log(**song):
+            return Log().snapshot([track("t0", "Bass", {0: info("A", 5.0), 1: info("B", 5.0)})], **song)
+
+        # Over a clip that plays: from where that one was. On a silent track: from where the song is.
+        self.assertEqual(launches(made(log().launch("t0", 0, 4), 5, 25.17)), [(4, 4), (25.17, 4)])
+        self.assertEqual(launches(made(log(), 6, 34.11)), [(34.11, 0)])
+        # Record was pressed while a launched clip waited for the bar.
+        waited = log().launch("t0", 0, 4).launch("t0", 1, 46.83)
+        self.assertEqual(launches(waited), [(4, 4), (46.83, 4)])
+        # With the quantization off every launch is off the grid, and begins at the clip's start.
+        free = log().add("song", 1, prop="clip_trigger_quantization", value=0).launch("t0", 0, 8.05, pressed=False)
+        self.assertEqual(launches(free), [(8.05, 8.05)])
+        # A new recording begins at its own start.
+        self.assertEqual(launches(made(log(), 6, 34.11, is_recording=True)), [(34.11, 34.11)])
+
     def test_every_track_of_a_captured_scene_has_the_notes_that_played_if_they_are_logged_one_by_one(self):
         same = info("A", 8.0)
         log = Log().snapshot([track(tid, tid, {0: same, 1: same}) for tid in ("t0", "t1")])

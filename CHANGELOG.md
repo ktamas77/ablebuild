@@ -2,6 +2,16 @@
 
 Changes to ablebuild, newest first. Versions follow [semantic versioning](https://semver.org).
 
+## [0.2.2] - 2027-01-01
+
+### Fixed
+
+- A clip that Push made or doubled while the song played was placed out of step, often off the
+  beat, until the next launch on its track. Push starts such a clip at once, and Live plays it from
+  where the track's clip was, or from where the song is if the track was silent: ablebuild started
+  it from its beginning. The same goes for a clip that waited for its launch when Record was
+  pressed. Recordings, and launches with the quantization off, are placed as before.
+
 ## [0.2.1] - 2027-01-01
 
 ### Fixed
@@ -66,6 +76,7 @@ The first release: `ablebuild LOG [SET]` writes `<set name> (rebuilt).als` next 
 - A report of what was placed and what was left out, and a check that the set is the one the log
   ends with.
 
+[0.2.2]: https://github.com/ktamas77/ablebuild/releases/tag/v0.2.2
 [0.2.1]: https://github.com/ktamas77/ablebuild/releases/tag/v0.2.1
 [0.2.0]: https://github.com/ktamas77/ablebuild/releases/tag/v0.2.0
 [0.1.1]: https://github.com/ktamas77/ablebuild/releases/tag/v0.1.1
