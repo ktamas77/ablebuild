@@ -64,6 +64,8 @@ Arrangement View.
 - **Clips.** Each launch puts the clip on its track from the time it started to the time it
   stopped. A quantized launch starts on its grid line, not where the log line happens to be. A
   looped clip that is cut by a change starts again inside its loop, so it sounds on.
+- **Scenes you captured or deleted while they played.** The clips play on where their loops were,
+  as they do in Live.
 - **Clips as they were.** A clip you kept playing while you added notes is placed in the versions
   it had: the bars before the overdub do not have the new notes. The clip itself comes from the
   set, with what the log does not know: MPE, release velocities, MIDI controller envelopes.
