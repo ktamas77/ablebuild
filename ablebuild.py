@@ -142,6 +142,7 @@ class Replay:
         self.groups = set()  # track ids of group tracks
         self.fired = {}  # track id -> the slot whose launch button was pressed last
         self.at = {}  # track id -> the slot that Live said plays
+        self.ahead = (None, 0.0)  # a "scenes" event that was read before its turn, and when
         self.ids = None  # an old log's track id -> our name for the track, see rekey()
         self.made = 0
         for event in bursts(foretold(events)):
@@ -394,13 +395,15 @@ class Replay:
             time = launch = self.snap(e["beat"]) + self.shift
             if not pressed and elsewhere and now and self.same(now[0], clip, e.get("info")):
                 # The clip that plays is in another slot, and nobody launched it: it plays on where it was.
-                self.on_scenes(e["scenes"])
+                if self.ahead[0] is not e["scenes"]:  # once for all tracks
+                    self.ahead = (e["scenes"], self.time)
+                    self.on_scenes(e["scenes"])
                 if now[0] not in self.slots[tid].values():  # a scene above it was deleted
                     self.slots[tid][value] = now[0]
-                clip, launch = self.slots[tid][value], now[2]
+                clip, launch = self.slots[tid].get(value), now[2]
                 if clip is now[0]:
                     return
-                if clip.versions[0][0] == self.time:  # the scene was captured: a copy, made now
+                if clip and clip.versions[0][0] == self.ahead[1]:  # the scene was captured: a copy, made just now
                     clip.versions[0][2] = now[0].notes
             self.stop(tid, time)
             if clip:

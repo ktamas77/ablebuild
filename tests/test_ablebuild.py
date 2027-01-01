@@ -385,6 +385,19 @@ class ReplayTest(unittest.TestCase):
         log.add("scenes", 26.5, scenes=[], clips={"t0": {"0": same, "1": same, "2": same}})
         self.assertEqual(log.add("end", 40).replay().segments[-1][1].notes[0][0], 60)
 
+    def test_every_track_of_a_captured_scene_has_the_notes_that_played_if_they_are_logged_one_by_one(self):
+        same = info("A", 8.0)
+        log = Log().snapshot([track(tid, tid, {0: same, 1: same}) for tid in ("t0", "t1")])
+        for tid in ("t0", "t1"):
+            log.add("notes", 4, track=tid, slot=0, clip="A", notes=[[60, 0.0, 1.0, 100, False]])
+            log.add("notes", 4, track=tid, slot=1, clip="A", notes=[[72, 0.0, 1.0, 100, False]])
+        log.launch("t0", 0, 16).launch("t1", 0, 16)
+        log.add("track", 26.3, track="t0", prop="playing_slot_index", value=2, clip="A")
+        log.add("track", 26.31, track="t1", prop="playing_slot_index", value=2, clip="A")
+        log.add("scenes", 26.5, scenes=[], clips={tid: {"0": same, "1": same, "2": same} for tid in ("t0", "t1")})
+        slots = log.add("end", 40).replay().slots
+        self.assertEqual([slots[tid][2].notes[0][0] for tid in ("t0", "t1")], [60, 60])
+
     def test_a_scene_captured_twice_before_the_log_has_the_scenes(self):
         log = Log().snapshot([track("t0", "Bass", {0: info("A", 8.0)})]).launch("t0", 0, 16)
         for beat, slot in ((26.3, 1), (29.1, 2)):
